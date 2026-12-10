@@ -18,7 +18,7 @@
 //! ## A workflow in a minute
 //!
 //! A workflow's input is its configuration: one struct that says everything a run needs. `#[derive(Config)]` turns it
-//! into command line flags, and the same fields can be read from environment variables and files.
+//! into command line flags, and the same fields can be read from environment variables and files. It also derives `JsonSchema`, which every workflow input, and every signal and update argument, must implement, so that a bad value is rejected with the field's name.
 //!
 //! ```no_run
 //! use jackdaw::prelude::*;
@@ -27,7 +27,7 @@
 //!
 //! // The workflow's input describes everything a run needs. `Config` turns it into command line flags; the same
 //! // fields can come from `ORDER_`-prefixed environment variables or from `--config order.toml`.
-//! #[derive(Serialize, Deserialize, Config)]
+//! #[derive(Serialize, Deserialize, Config, JsonSchema)]
 //! struct Order {
 //!     /// The order to ship
 //!     id: String,
@@ -123,6 +123,9 @@
 //! | `openapi` | | YAML `call: openapi`. |
 //! | `mcp` | | YAML `call: mcp`: a client (the official `rmcp` SDK) for Model Context Protocol servers over stdio and HTTP. |
 //! | `http-listener`, `grpc-listener` | | `api::Listener`: the engine serves an OpenAPI document's operations or a gRPC service, each request starting a workflow. Also YAML `listen` tasks on HTTP and gRPC. |
+//! | `server` | | `server`: the `Control` trait (start, inspect, list, signal and cancel runs by name and id; `Engine` implements it) and a JSON API over it as an axum `Router`. |
+//! | `mcp-server` | | `server::mcp`: the control plane as an MCP server, with tools to submit, inspect, list, signal and cancel runs, over Streamable HTTP (`/mcp` on `server::router`) or stdio. Includes `server`. |
+//! | `ui` | | `server::ui`: the server's web UI, to merge with `server::router`. Embedded from `ui-dist/`, which `web/` builds. Includes `server`. |
 //! | `config` | | `config::Layers` and `#[derive(Config)]`: a workflow's input from defaults, files (toml, json, yaml), environment variables and flags. |
 //! | `terminal` | | `runner::Terminal`: progress bars for a run in a terminal. |
 //! | `cli` | | `runner::Program` and `RunnerArgs`: a workflow as a program with flags (includes `config` and `terminal`). |
@@ -177,12 +180,17 @@ pub mod persistence;
 pub mod prelude;
 pub mod providers;
 pub mod runner;
+#[cfg(feature = "server")]
+#[cfg_attr(docsrs, doc(cfg(feature = "server")))]
+pub mod server;
 pub mod testing;
 pub mod workflow;
 
 pub use api::{Engine, EngineBuilder, Error, ExecutionHandle, Executor};
 pub use cache::CacheProvider;
 pub use persistence::PersistenceProvider;
+/// The `schemars` crate, for `#[schemars(crate = "jackdaw::schemars")]` when the derive cannot find it.
+pub use schemars;
 
 // The YAML interpreter that `api` is built on.
 // Features that need an operating system. On wasm their dependencies are not built (see Cargo.toml), so the build stops
@@ -202,6 +210,9 @@ not_on_wasm! {
     "docker": "it needs to reach the Docker daemon",
     "http-listener": "it needs sockets to listen on",
     "grpc-listener": "it needs sockets to listen on",
+    "server": "it needs sockets to serve on",
+    "mcp-server": "it needs sockets to serve on",
+    "ui": "it needs sockets to serve on",
     "mcp": "`call: mcp` starts child processes and opens sockets",
     "openapi": "`call: openapi` needs an HTTP client, and wasm has none yet",
     "terminal": "it draws to a terminal, which wasm has none of",

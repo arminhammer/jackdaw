@@ -11,6 +11,15 @@ pub struct PostgresCache {
 
 #[allow(dead_code)]
 impl PostgresCache {
+    async fn create_schema(pool: &PgPool) -> Result<()> {
+        let schema = include_str!("./sql/cache_postgres.sql").split(';');
+        crate::providers::create_postgres_schema(pool, schema.collect())
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to create the schema: {e}"),
+            })
+    }
+
     /// Create a new ``PostgreSQL`` cache provider
     ///
     /// # Arguments
@@ -36,17 +45,7 @@ impl PostgresCache {
                 message: format!("Failed to connect to PostgreSQL: {e}"),
             })?;
 
-        // Initialize schema - execute statements individually since PostgreSQL
-        // prepared statements don't support multiple statements
-        let schema_sql = include_str!("./sql/cache_postgres.sql");
-        for statement in schema_sql.split(';').filter(|s| !s.trim().is_empty()) {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .map_err(|e| Error::Database {
-                    message: format!("Failed to execute schema statement: {e}"),
-                })?;
-        }
+        Self::create_schema(&pool).await?;
 
         Ok(Self { pool })
     }
@@ -56,17 +55,7 @@ impl PostgresCache {
     /// # Errors
     /// Returns an error if the schema initialization fails.
     pub async fn with_pool(pool: PgPool) -> Result<Self> {
-        // Initialize schema - execute statements individually since PostgreSQL
-        // prepared statements don't support multiple statements
-        let schema_sql = include_str!("./sql/cache_postgres.sql");
-        for statement in schema_sql.split(';').filter(|s| !s.trim().is_empty()) {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .map_err(|e| Error::Database {
-                    message: format!("Failed to execute schema statement: {e}"),
-                })?;
-        }
+        Self::create_schema(&pool).await?;
 
         Ok(Self { pool })
     }

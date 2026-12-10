@@ -1,0 +1,32 @@
+{
+	"name": "jackdaw-web",
+	"private": true,
+	"version": "0.4.0",
+	"type": "module",
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"test": "vitest run",
+		"test:e2e": "vite build && playwright test"
+	},
+	"devDependencies": {
+		"@fontsource/inter": "^5.3.1",
+		"@fontsource/space-grotesk": "^5.3.1",
+		"@fontsource/space-mono": "^5.3.1",
+		"@fontsource/syne": "^5.3.1",
+		"@playwright/test": "^1.65.2",
+		"@sveltejs/adapter-static": "^4.0.1",
+		"@sveltejs/kit": "^3.5.2",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@types/node": "^26.6.11",
+		"svelte": "^5.60.2",
+		"svelte-check": "^4.7.9",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	}
+}

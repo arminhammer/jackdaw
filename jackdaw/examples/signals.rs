@@ -9,7 +9,7 @@ use jackdaw::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// The workflow's input.
-#[derive(Debug, Serialize, Deserialize, Config)]
+#[derive(Debug, Serialize, Deserialize, Config, JsonSchema)]
 pub struct Shopping {
     /// How many days the cart waits for checkout
     #[serde(default = "week")]

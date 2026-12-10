@@ -65,6 +65,145 @@ fn leases_unsupported() -> Error {
     }
 }
 
+/// What a store's run index keeps about a run, so that runs can be listed a page at a time (see
+/// [`PersistenceProvider::query_runs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedRun {
+    /// The workflow's namespace.
+    pub namespace: String,
+    /// The workflow's name.
+    pub name: String,
+    /// The workflow's version.
+    pub version: String,
+    /// `pending`, `running`, `completed`, `faulted` or `cancelled`.
+    pub status: String,
+    /// When the run was requested. A store keeps the first value it is given.
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The order of a list of runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunOrder {
+    /// By start time, then id.
+    #[default]
+    OldestFirst,
+    /// The reverse of [`OldestFirst`](Self::OldestFirst).
+    NewestFirst,
+    /// By id.
+    Id,
+}
+
+/// A run's place in a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunKey {
+    /// The run's id.
+    pub instance_id: String,
+    /// When the run was requested, to the microsecond.
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Which runs of the run index to return. Every condition that is set must hold.
+#[derive(Debug, Clone, Default)]
+pub struct RunQuery {
+    /// The status, as in [`IndexedRun::status`].
+    pub status: Option<String>,
+    /// `namespace/name` (every version) or `namespace/name/version`.
+    pub workflow: Option<String>,
+    /// A part of the id, in any case.
+    pub search: Option<String>,
+    /// The start of the id.
+    pub id_prefix: Option<String>,
+    /// Started after this time.
+    pub started_after: Option<chrono::DateTime<chrono::Utc>>,
+    /// Started before this time.
+    pub started_before: Option<chrono::DateTime<chrono::Utc>>,
+    /// The order of the result.
+    pub order: RunOrder,
+    /// Only runs that come after this place in [`order`](Self::order).
+    pub after: Option<RunKey>,
+    /// At most this many.
+    pub limit: Option<usize>,
+}
+
+impl RunQuery {
+    /// Whether the conditions hold for a run. [`after`](Self::after) is one of them.
+    #[must_use]
+    pub fn matches(&self, instance_id: &str, run: &IndexedRun) -> bool {
+        let name = format!("{}/{}", run.namespace, run.name);
+        self.status
+            .as_ref()
+            .is_none_or(|status| *status == run.status)
+            && self.workflow.as_ref().is_none_or(|wanted| {
+                *wanted == name || *wanted == format!("{name}/{}", run.version)
+            })
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|part| instance_id.to_lowercase().contains(&part.to_lowercase()))
+            && self
+                .id_prefix
+                .as_ref()
+                .is_none_or(|prefix| instance_id.starts_with(prefix.as_str()))
+            && self
+                .started_after
+                .is_none_or(|after| run.started_at > after)
+            && self
+                .started_before
+                .is_none_or(|before| run.started_at < before)
+            && self.after.as_ref().is_none_or(|after| {
+                let key = RunKey {
+                    instance_id: instance_id.to_string(),
+                    started_at: run.started_at,
+                };
+                self.compare(&key, after).is_gt()
+            })
+    }
+
+    /// How two runs compare in [`order`](Self::order).
+    #[must_use]
+    pub fn compare(&self, a: &RunKey, b: &RunKey) -> std::cmp::Ordering {
+        let time = |key: &RunKey| key.started_at.timestamp_micros();
+        let oldest = || {
+            time(a)
+                .cmp(&time(b))
+                .then_with(|| a.instance_id.cmp(&b.instance_id))
+        };
+        match self.order {
+            RunOrder::OldestFirst => oldest(),
+            RunOrder::NewestFirst => oldest().reverse(),
+            RunOrder::Id => a.instance_id.cmp(&b.instance_id),
+        }
+    }
+}
+
+/// How many runs of one workflow version have one status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedCount {
+    /// The workflow's namespace.
+    pub namespace: String,
+    /// The workflow's name.
+    pub name: String,
+    /// The workflow's version.
+    pub version: String,
+    /// The status.
+    pub status: String,
+    /// The number of runs.
+    pub count: u64,
+}
+
+/// The latest change to one instance in a store's change feed (see [`PersistenceProvider::list_changes`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Change {
+    /// The instance that changed.
+    pub instance_id: String,
+    /// The revision of its latest change.
+    pub revision: u64,
+    /// The revision at which the instance first appeared (again, if it was deleted and recreated).
+    pub created: u64,
+    /// Whether the latest change removed it.
+    pub deleted: bool,
+}
+
 /// One entry of an instance's append-only journal log: its position and its JSON body.
 pub type JournalRecord = (u64, serde_json::Value);
 
@@ -183,6 +322,71 @@ pub trait PersistenceProvider: Send + Sync + std::fmt::Debug {
     async fn release_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
         let _ = (instance_id, owner);
         Ok(())
+    }
+
+    /// Records that `instance_id` is a root instance of `workflow` (the workflow's key), so that
+    /// [`list_claimable`](Self::list_claimable) can find it. If the instance has no lease row yet, creates one that is
+    /// unowned and already expired; an existing row keeps its owner and expiry. Idempotent.
+    async fn offer(&self, instance_id: &str, workflow: &str) -> Result<()> {
+        let _ = (instance_id, workflow);
+        Ok(())
+    }
+
+    /// Gives up `owner`'s lease on `instance_id` but keeps the instance on offer: it is claimable at once. Used when
+    /// an engine stops (or declines an instance) while the instance has not ended. Does nothing if another owner
+    /// holds it. By default this is [`release_lease`](Self::release_lease).
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
+        self.release_lease(instance_id, owner).await
+    }
+
+    /// The ids of up to `limit` offered instances of one of `workflows` (workflow keys) whose lease is free or has
+    /// expired at `now`. `Ok(None)` when this store cannot answer; the engine then scans every instance instead.
+    async fn list_claimable(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<String>>> {
+        let _ = (now, workflows, limit);
+        Ok(None)
+    }
+
+    /// Gives `instance_id` the next revision of the change feed, and puts `run` in the run index. The engine calls it
+    /// after a run appears or its status changes, not for every step. [`delete_instance`](Self::delete_instance) records
+    /// the removal of an instance that is in the feed, atomically with the deletion.
+    ///
+    /// Revisions are one sequence for the whole store and **become visible in order**: once a reader has seen revision
+    /// `n`, no change with a revision below `n` may appear later. A database sequence does not give that (a lower number
+    /// can commit after a higher one); a counter row updated in the same transaction does.
+    async fn record_change(&self, instance_id: &str, run: &IndexedRun) -> Result<()> {
+        let _ = (instance_id, run);
+        Ok(())
+    }
+
+    /// The runs of the index that match `query`, in its order. `Ok(None)` when this store keeps no index: the engine
+    /// then reads every run to answer.
+    async fn query_runs(&self, query: &RunQuery) -> Result<Option<Vec<RunKey>>> {
+        let _ = query;
+        Ok(None)
+    }
+
+    /// How many of the runs that match `query` there are, by workflow version and status. `order`, `after` and
+    /// `limit` do not apply. `Ok(None)` when this store keeps no index.
+    async fn count_runs(&self, query: &RunQuery) -> Result<Option<Vec<IndexedCount>>> {
+        let _ = query;
+        Ok(None)
+    }
+
+    /// Up to `limit` instances whose latest change is after revision `since`, in revision order. An instance appears
+    /// once, with its latest change, however often it changed. `Ok(None)` when this store keeps no change feed.
+    async fn list_changes(&self, since: u64, limit: usize) -> Result<Option<Vec<Change>>> {
+        let _ = (since, limit);
+        Ok(None)
+    }
+
+    /// The newest revision of the change feed (0 before the first change). `Ok(None)` when this store keeps none.
+    async fn current_revision(&self) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     /// Leaves a message (a signal, an update) for an instance that another engine runs.

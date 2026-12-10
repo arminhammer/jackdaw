@@ -11,7 +11,7 @@ description = "A durable, cached, graph-based execution engine for the Open Work
 documentation = "https://docs.rs/jackdaw-wf"
 readme = "README.md"
 # An allowlist, so tests, fixtures and work in progress stay out of the published crate.
-include = ["/src/**/*", "/examples/*.rs", "/README.md"]
+include = ["/src/**/*", "/build.rs", "/ui-dist/**/*", "/examples/*.rs", "/README.md"]
 keywords = ["serverless", "workflow", "engine", "durable", "orchestration"]
 categories = ["development-tools", "asynchronous"]
 
@@ -36,7 +36,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.23"
 futures = "0.3"
 sha2 = "0.11"
-schemars = "1"
+schemars = { version = "1", features = ["chrono04", "uuid1"] }
 metrics = { version = "0.24", optional = true }
 # otel: W3C trace context across listeners and HTTP calls.
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
@@ -107,7 +107,7 @@ bytes = { version = "1", optional = true }
 [features]
 default = ["yaml", "redb", "http-client"]
 # Everything, as the CLI uses it.
-full = ["yaml", "redb", "sqlite", "postgres", "http-client", "openapi", "mcp", "docker", "http-listener", "grpc-listener", "metrics", "otel", "config", "terminal", "cli"]
+full = ["yaml", "redb", "sqlite", "postgres", "http-client", "openapi", "mcp", "docker", "http-listener", "grpc-listener", "server", "mcp-server", "ui", "metrics", "otel", "config", "terminal", "cli"]
 
 # The Open Workflow YAML interpreter: `jackdaw::dsl`, `api::Workflow` (`from_yaml`, `validate`),
 # `ctx.run_definition` and the engine's YAML registrations. YAML `call: http` needs an HTTP client, so this
@@ -131,6 +131,15 @@ docker = ["dep:bollard"]
 # `listen` tasks on HTTP (OpenAPI) and gRPC.
 http-listener = ["dep:axum", "dep:jsonschema"]
 grpc-listener = ["dep:tonic", "dep:tonic-reflection", "dep:prost", "dep:prost-reflect", "dep:prost-types", "dep:protox", "dep:tower", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:bytes"]
+
+# `jackdaw::server`: a control plane for runs (the `Control` trait, which `Engine` implements) and its JSON API over HTTP
+# as an axum `Router`.
+server = ["dep:axum", "dep:jsonschema"]
+# `server::mcp`: the control plane as an MCP server (tools to submit, inspect, list, signal and cancel runs), over Streamable
+# HTTP (mounted by `server::router` at `/mcp`) or stdio.
+mcp-server = ["server", "dep:rmcp", "rmcp/server", "rmcp/transport-io", "rmcp/transport-streamable-http-server"]
+# The web UI of the server (`jackdaw::server::ui`), embedded from `ui-dist/`, which `web/` builds.
+ui = ["server"]
 
 # `jackdaw::config`: a workflow's input read from defaults, files (toml, json, yaml), environment variables and arguments.
 config = ["dep:figment"]

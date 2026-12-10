@@ -36,3 +36,9 @@ dist/
 uv.lock
 
 **/node_modules/
+
+# The built web UI (web/ builds it; the server embeds it)
+jackdaw/ui-dist/
+web/.svelte-kit/
+web/test-results/
+web/playwright-report/

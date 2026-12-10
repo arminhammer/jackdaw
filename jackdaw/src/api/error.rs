@@ -189,7 +189,9 @@ pub enum Error {
     Persistence(crate::persistence::Error),
     /// The cache failed.
     Cache(crate::cache::Error),
-    /// The engine could not do what was asked (unknown instance, internal failure, ...).
+    /// There is no such instance (or other thing the request named).
+    NotFound(String),
+    /// The engine could not do what was asked (internal failure, shutting down, ...).
     Engine(String),
     /// An `#[update]` handler rejected its argument (see [`UpdateError`]).
     Rejected(String),
@@ -213,7 +215,7 @@ impl fmt::Display for Error {
             Self::NonDeterminism(divergence) => write!(f, "{divergence}"),
             Self::Persistence(source) => write!(f, "{source}"),
             Self::Cache(source) => write!(f, "{source}"),
-            Self::Engine(message) => write!(f, "{message}"),
+            Self::NotFound(message) | Self::Engine(message) => write!(f, "{message}"),
             Self::Rejected(message) => write!(f, "rejected: {message}"),
         }
     }
@@ -229,6 +231,7 @@ impl std::error::Error for Error {
             | Self::Timeout { .. }
             | Self::Invalid(_)
             | Self::NonDeterminism(_)
+            | Self::NotFound(_)
             | Self::Engine(_)
             | Self::Rejected(_) => None,
         }
@@ -492,6 +495,7 @@ impl From<Error> for StepError {
             | Error::NonDeterminism(_)
             | Error::Persistence(_)
             | Error::Cache(_)
+            | Error::NotFound(_)
             | Error::Engine(_)
             | Error::Rejected(_) => Self::Engine(error),
         }

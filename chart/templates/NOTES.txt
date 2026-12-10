@@ -1,0 +1,19 @@
+jackdaw {{ .Chart.AppVersion }} is installed.
+
+Open the web UI:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "jackdaw.fullname" . }} 8080:{{ .Values.service.port }}
+  http://127.0.0.1:8080/
+{{- if ne .Values.service.type "ClusterIP" }}
+
+WARNING: the Service is of type {{ .Values.service.type }}. The server has NO AUTHENTICATION and no TLS: anyone who can
+reach it can start, signal, cancel and delete runs.
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+
+The bundled Postgres is for trying the chart out. It is not backed up.
+{{- end }}
+{{- if not .Values.workers }}
+
+No workers are configured, so runs will wait as Pending. Add them under `workers` in the values.
+{{- end }}

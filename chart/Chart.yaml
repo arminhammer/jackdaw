@@ -1,0 +1,14 @@
+apiVersion: v2
+name: jackdaw
+description: The jackdaw durable workflow server (web UI, HTTP and MCP APIs) and its workers
+type: application
+version: 0.4.0
+# The default tag of the server image.
+appVersion: "0.4.0"
+home: https://github.com/arminhammer/jackdaw
+sources:
+  - https://github.com/arminhammer/jackdaw
+keywords:
+  - workflow
+  - durable
+  - orchestration

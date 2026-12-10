@@ -3,6 +3,8 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+        # Helm templates are not YAML until they are rendered.
+        exclude: ^chart/templates/
       - id: end-of-file-fixer
         exclude: ^jackdaw/src/dsl/
 

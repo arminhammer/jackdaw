@@ -1,8 +1,11 @@
 //! A store in process memory, lost when the process ends. Several engines in one process can share it (it supports leases).
-use crate::persistence::{JournalRecord, Lease, PersistenceProvider, Result};
+use crate::persistence::{
+    Change, IndexedCount, IndexedRun, JournalRecord, Lease, PersistenceProvider, Result, RunKey,
+    RunQuery,
+};
 use crate::workflow::{WorkflowCheckpoint, WorkflowEvent};
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
@@ -12,7 +15,16 @@ pub struct InMemoryPersistence {
     checkpoints: Arc<Mutex<HashMap<String, WorkflowCheckpoint>>>,
     journals: Arc<Mutex<HashMap<String, Vec<JournalRecord>>>>,
     leases: Arc<Mutex<HashMap<String, Lease>>>,
+    offered: Arc<Mutex<HashMap<String, String>>>,
     messages: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    changes: Arc<Mutex<Feed>>,
+}
+
+#[derive(Debug, Default)]
+struct Feed {
+    revision: u64,
+    latest: HashMap<String, Change>,
+    runs: HashMap<String, IndexedRun>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -28,7 +40,9 @@ impl Default for InMemoryPersistence {
             checkpoints: Arc::new(Mutex::new(HashMap::new())),
             journals: Arc::new(Mutex::new(HashMap::new())),
             leases: Arc::new(Mutex::new(HashMap::new())),
+            offered: Arc::new(Mutex::new(HashMap::new())),
             messages: Arc::new(Mutex::new(Vec::new())),
+            changes: Arc::new(Mutex::new(Feed::default())),
         }
     }
 }
@@ -125,7 +139,113 @@ impl PersistenceProvider for InMemoryPersistence {
         lock(&self.events).remove(instance_id);
         lock(&self.journals).remove(instance_id);
         lock(&self.leases).remove(instance_id);
+        lock(&self.offered).remove(instance_id);
+        lock(&self.messages).retain(|(id, _)| id != instance_id);
+        let mut feed = lock(&self.changes);
+        feed.runs.remove(instance_id);
+        let revision = feed.revision + 1;
+        if let Some(change) = feed.latest.get_mut(instance_id)
+            && !change.deleted
+        {
+            change.deleted = true;
+            change.revision = revision;
+            feed.revision = revision;
+        }
         Ok(())
+    }
+
+    async fn record_change(&self, instance_id: &str, run: &IndexedRun) -> Result<()> {
+        let mut feed = lock(&self.changes);
+        let started_at = feed
+            .runs
+            .get(instance_id)
+            .map_or(run.started_at, |known| known.started_at);
+        feed.runs.insert(
+            instance_id.to_string(),
+            IndexedRun {
+                started_at,
+                ..run.clone()
+            },
+        );
+        feed.revision += 1;
+        let revision = feed.revision;
+        let change = feed
+            .latest
+            .entry(instance_id.to_string())
+            .or_insert_with(|| Change {
+                instance_id: instance_id.to_string(),
+                revision,
+                created: revision,
+                deleted: false,
+            });
+        if change.deleted {
+            change.created = revision;
+        }
+        change.revision = revision;
+        change.deleted = false;
+        Ok(())
+    }
+
+    async fn list_changes(&self, since: u64, limit: usize) -> Result<Option<Vec<Change>>> {
+        let mut changes: Vec<Change> = lock(&self.changes)
+            .latest
+            .values()
+            .filter(|change| change.revision > since)
+            .cloned()
+            .collect();
+        changes.sort_by_key(|change| change.revision);
+        changes.truncate(limit);
+        Ok(Some(changes))
+    }
+
+    async fn query_runs(&self, query: &RunQuery) -> Result<Option<Vec<RunKey>>> {
+        let mut found: Vec<RunKey> = lock(&self.changes)
+            .runs
+            .iter()
+            .filter(|(id, run)| query.matches(id, run))
+            .map(|(id, run)| RunKey {
+                instance_id: id.clone(),
+                started_at: run.started_at,
+            })
+            .collect();
+        found.sort_by(|a, b| query.compare(a, b));
+        found.truncate(query.limit.unwrap_or(usize::MAX));
+        Ok(Some(found))
+    }
+
+    async fn count_runs(&self, query: &RunQuery) -> Result<Option<Vec<IndexedCount>>> {
+        let query = RunQuery {
+            after: None,
+            ..query.clone()
+        };
+        let mut counts: BTreeMap<(String, String, String, String), u64> = BTreeMap::new();
+        for (id, run) in &lock(&self.changes).runs {
+            if query.matches(id, run) {
+                let group = (
+                    run.namespace.clone(),
+                    run.name.clone(),
+                    run.version.clone(),
+                    run.status.clone(),
+                );
+                *counts.entry(group).or_default() += 1;
+            }
+        }
+        Ok(Some(
+            counts
+                .into_iter()
+                .map(|((namespace, name, version, status), count)| IndexedCount {
+                    namespace,
+                    name,
+                    version,
+                    status,
+                    count,
+                })
+                .collect(),
+        ))
+    }
+
+    async fn current_revision(&self) -> Result<Option<u64>> {
+        Ok(Some(lock(&self.changes).revision))
     }
 
     fn supports_leases(&self) -> bool {
@@ -162,8 +282,53 @@ impl PersistenceProvider for InMemoryPersistence {
             .is_some_and(|lease| lease.owner == owner)
         {
             leases.remove(instance_id);
+            lock(&self.offered).remove(instance_id);
         }
         Ok(())
+    }
+
+    async fn offer(&self, instance_id: &str, workflow: &str) -> Result<()> {
+        lock(&self.leases)
+            .entry(instance_id.to_string())
+            .or_insert_with(|| Lease {
+                owner: String::new(),
+                expires_at: chrono::DateTime::UNIX_EPOCH,
+            });
+        lock(&self.offered).insert(instance_id.to_string(), workflow.to_string());
+        Ok(())
+    }
+
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
+        if let Some(lease) = lock(&self.leases)
+            .get_mut(instance_id)
+            .filter(|lease| lease.owner == owner)
+        {
+            *lease = Lease {
+                owner: String::new(),
+                expires_at: chrono::DateTime::UNIX_EPOCH,
+            };
+        }
+        Ok(())
+    }
+
+    async fn list_claimable(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<String>>> {
+        let leases = lock(&self.leases);
+        let mut ids: Vec<String> = lock(&self.offered)
+            .iter()
+            .filter(|(id, workflow)| {
+                workflows.contains(workflow)
+                    && leases.get(*id).is_none_or(|lease| lease.expires_at <= now)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids.truncate(limit);
+        Ok(Some(ids))
     }
 
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {

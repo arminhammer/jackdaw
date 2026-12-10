@@ -48,3 +48,25 @@ CREATE TABLE IF NOT EXISTS workflow_messages (
     instance_id TEXT NOT NULL,
     body JSONB NOT NULL
 );
+
+-- Change feed: one row per run with the revision of its latest status change, and one counter for the revisions
+CREATE TABLE IF NOT EXISTS workflow_revision (
+    id INTEGER PRIMARY KEY,
+    value BIGINT NOT NULL
+);
+INSERT INTO workflow_revision (id, value) VALUES (1, 0) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS workflow_changes (
+    instance_id TEXT PRIMARY KEY NOT NULL,
+    revision BIGINT NOT NULL,
+    created BIGINT NOT NULL,
+    deleted BOOLEAN NOT NULL,
+    -- The run index: what lists are filtered and ordered by (started_at in microseconds since the epoch)
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_changes_started ON workflow_changes (started_at, instance_id);
+CREATE INDEX IF NOT EXISTS workflow_changes_status ON workflow_changes (status, started_at, instance_id);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_changes_revision ON workflow_changes (revision);

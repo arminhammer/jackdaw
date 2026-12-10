@@ -3,7 +3,10 @@
 //! ([`CodecStore`]).
 
 use super::Clock;
-use crate::persistence::{Error, JournalRecord, Lease, PersistenceProvider, Result};
+use crate::persistence::{
+    Change, Error, IndexedCount, IndexedRun, JournalRecord, Lease, PersistenceProvider, Result,
+    RunKey, RunQuery,
+};
 use crate::workflow::{WorkflowCheckpoint, WorkflowEvent};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -137,6 +140,44 @@ impl PersistenceProvider for LeaseFence {
     async fn release_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
         super::runtime::lock(&self.held).remove(instance_id);
         self.inner.release_lease(instance_id, owner).await
+    }
+
+    async fn offer(&self, instance_id: &str, workflow: &str) -> Result<()> {
+        self.inner.offer(instance_id, workflow).await
+    }
+
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
+        super::runtime::lock(&self.held).remove(instance_id);
+        self.inner.yield_lease(instance_id, owner).await
+    }
+
+    async fn list_claimable(
+        &self,
+        now: DateTime<Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<String>>> {
+        self.inner.list_claimable(now, workflows, limit).await
+    }
+
+    async fn record_change(&self, instance_id: &str, run: &IndexedRun) -> Result<()> {
+        self.inner.record_change(instance_id, run).await
+    }
+
+    async fn query_runs(&self, query: &RunQuery) -> Result<Option<Vec<RunKey>>> {
+        self.inner.query_runs(query).await
+    }
+
+    async fn count_runs(&self, query: &RunQuery) -> Result<Option<Vec<IndexedCount>>> {
+        self.inner.count_runs(query).await
+    }
+
+    async fn list_changes(&self, since: u64, limit: usize) -> Result<Option<Vec<Change>>> {
+        self.inner.list_changes(since, limit).await
+    }
+
+    async fn current_revision(&self) -> Result<Option<u64>> {
+        self.inner.current_revision().await
     }
 
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {
@@ -273,6 +314,43 @@ impl PersistenceProvider for CodecStore {
 
     async fn release_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
         self.inner.release_lease(instance_id, owner).await
+    }
+
+    async fn offer(&self, instance_id: &str, workflow: &str) -> Result<()> {
+        self.inner.offer(instance_id, workflow).await
+    }
+
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
+        self.inner.yield_lease(instance_id, owner).await
+    }
+
+    async fn list_claimable(
+        &self,
+        now: DateTime<Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<String>>> {
+        self.inner.list_claimable(now, workflows, limit).await
+    }
+
+    async fn record_change(&self, instance_id: &str, run: &IndexedRun) -> Result<()> {
+        self.inner.record_change(instance_id, run).await
+    }
+
+    async fn query_runs(&self, query: &RunQuery) -> Result<Option<Vec<RunKey>>> {
+        self.inner.query_runs(query).await
+    }
+
+    async fn count_runs(&self, query: &RunQuery) -> Result<Option<Vec<IndexedCount>>> {
+        self.inner.count_runs(query).await
+    }
+
+    async fn list_changes(&self, since: u64, limit: usize) -> Result<Option<Vec<Change>>> {
+        self.inner.list_changes(since, limit).await
+    }
+
+    async fn current_revision(&self) -> Result<Option<u64>> {
+        self.inner.current_revision().await
     }
 
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {

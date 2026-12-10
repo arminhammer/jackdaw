@@ -6,7 +6,7 @@
 //! use jackdaw::prelude::*;
 //! use serde::{Deserialize, Serialize};
 //!
-//! #[derive(Serialize, Deserialize)]
+//! #[derive(Serialize, Deserialize, JsonSchema)]
 //! struct Pair {
 //!     a: i64,
 //!     b: i64,

@@ -234,9 +234,7 @@ impl<R: Reporter> Runner<R> {
     pub async fn status(&self, id: &str) -> Result<Option<Status>, crate::api::Error> {
         match self.engine.status(id).await {
             Ok(status) => Ok(Some(status)),
-            Err(crate::api::Error::Engine(message)) if message.contains("was not found") => {
-                Ok(None)
-            }
+            Err(crate::api::Error::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }

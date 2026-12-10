@@ -273,6 +273,59 @@
 //!   that runs the instance.
 //! - Without `lease`, building a second engine on a store another engine in the process uses fails, so a store cannot
 //!   be shared by accident.
+//! - [`Engine::shutdown`](crate::api::Engine::shutdown) gives up the engine's leases, so another engine takes its
+//!   instances over at its next look instead of when the leases run out.
+//!
+//! ### A control plane and workers
+//!
+//! An engine does not have to run what it starts. [`submit`](crate::api::Engine::submit) records a request to run a
+//! workflow, by its [`WorkflowId`](crate::api::WorkflowId) and a JSON input, and returns. The instance is
+//! [`Pending`](crate::api::Status::Pending) until an engine on the same store that registers the workflow claims it.
+//! The engine that submits need not register the workflow, so a service can accept requests for workflows only its
+//! workers contain. [`serve`](crate::api::Engine::serve) makes an engine such a worker: until shutdown it claims the
+//! pending instances it can run, and takes over instances whose engine stopped.
+//!
+//! ```no_run
+//! # use jackdaw::prelude::*;
+//! # use jackdaw::api::WorkflowId;
+//! # use std::time::Duration;
+//! # #[workflow(namespace = "shop", name = "order", version = "1")] struct Order;
+//! # #[workflow_methods] impl Order { #[run] async fn run(_: &mut WorkflowContext<Self>, id: u64) -> WorkflowResult<u64> { Ok(id) } }
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Error> {
+//! // The worker: registers the workflow and serves.
+//! let worker = Engine::builder()
+//!     .store(jackdaw::api::Postgres::connect("postgres://jackdaw@db/jackdaw").await?)
+//!     .lease(Duration::from_secs(30))
+//!     .workflow::<Order>()
+//!     .build()?;
+//! tokio::spawn({
+//!     let worker = worker.clone();
+//!     async move { worker.serve().await }
+//! });
+//!
+//! // Anywhere else on the same store: ask for a run. Nothing here runs it.
+//! let control = Engine::builder()
+//!     .store(jackdaw::api::Postgres::connect("postgres://jackdaw@db/jackdaw").await?)
+//!     .lease(Duration::from_secs(30))
+//!     .build()?;
+//! control
+//!     .submit(&WorkflowId::new("shop", "order", "1"), Some("order-8841"), 8841_u64)
+//!     .await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Submitting the same id again for the same workflow records nothing, so a request can be repeated safely. A serving
+//! engine needs a [`lease`](crate::api::EngineBuilder::lease), and so does every engine that shares its store.
+//!
+//! Between its occasional full reads (at start, then every five minutes) a worker asks the store only for instances
+//! that are on offer for its workflows and whose lease is free or has run out, with
+//! [`list_claimable`](crate::persistence::PersistenceProvider::list_claimable). The SQLite, PostgreSQL and in-memory
+//! stores answer that from an index, so the cost of a look does not grow with the number of stored instances. A store
+//! that does not (redb, or your own) is read in full at every look: keep it from filling with finished instances
+//! ([`retention`](crate::api::EngineBuilder::retention) and [`sweep`](crate::api::Engine::sweep)). To support the query
+//! in your own store, implement `offer`, `yield_lease` and `list_claimable`.
 //!
 //! ---
 //!

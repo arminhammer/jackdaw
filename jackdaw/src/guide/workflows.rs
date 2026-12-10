@@ -10,11 +10,15 @@
 //! A workflow is a struct with `#[workflow]`, which names and versions it, and an `impl` with `#[workflow_methods]`
 //! whose `#[run]` method is the code.
 //!
+//! The input type, and the argument of every signal and update, derives `JsonSchema` as well as the `serde` traits (see
+//! [`Payload`](crate::api::Payload)). A control plane uses the schema to reject a bad value by naming its field. A type
+//! without it does not compile.
+//!
 //! ```
 //! use jackdaw::prelude::*;
 //! use serde::{Deserialize, Serialize};
 //!
-//! #[derive(Serialize, Deserialize)]
+//! #[derive(Serialize, Deserialize, JsonSchema)]
 //! struct Order {
 //!     id: String,
 //!     cents: u64,

@@ -1,0 +1,232 @@
+/* Neubrutalism (neubrutalism.com): thick black borders, hard offset shadows with no blur, square corners, flat fills.
+   Red, purple and black on off-white. */
+:root {
+	--ink: #000;
+	--paper: #fffdf5;
+	--white: #fff;
+	--red: #ff4438;
+	--red-soft: #ffd3cf;
+	--purple: #7a2bf5;
+	--purple-soft: #ded0ff;
+
+	--border: 3px solid var(--ink);
+	--border-thin: 2px solid var(--ink);
+	--shadow-sm: 3px 3px 0 0 var(--ink);
+	--shadow: 5px 5px 0 0 var(--ink);
+	--shadow-lg: 8px 8px 0 0 var(--ink);
+
+	--display: 'Syne', sans-serif;
+	--heading: 'Space Grotesk', sans-serif;
+	--body: 'Inter', sans-serif;
+	--mono: 'Space Mono', monospace;
+}
+
+* {
+	box-sizing: border-box;
+	border-radius: 0;
+}
+
+body {
+	margin: 0;
+	background: var(--paper);
+	color: var(--ink);
+	font: 16px/1.5 var(--body);
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--heading);
+	line-height: 1.15;
+	margin: 0;
+}
+
+h1 {
+	font-family: var(--display);
+	font-weight: 800;
+	font-size: clamp(1.7rem, 4vw, 2.6rem);
+	overflow-wrap: anywhere;
+}
+
+h2 {
+	font-size: 1.25rem;
+}
+
+a {
+	color: var(--ink);
+}
+
+:focus-visible {
+	outline: 3px solid var(--purple);
+	outline-offset: 3px;
+}
+
+.mono {
+	font-family: var(--mono);
+	font-size: 0.85rem;
+}
+
+.muted {
+	font-size: 0.85rem;
+	opacity: 0.75;
+}
+
+.card {
+	background: var(--white);
+	border: var(--border);
+	box-shadow: var(--shadow);
+	padding: 1.25rem;
+	min-width: 0;
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	background: var(--white);
+	color: var(--ink);
+	border: var(--border);
+	box-shadow: var(--shadow-sm);
+	font: 700 0.95rem var(--heading);
+	padding: 0.55rem 1.1rem;
+	cursor: pointer;
+	text-decoration: none;
+	transition:
+		transform 0.1s,
+		box-shadow 0.1s;
+}
+
+.btn:hover:not(:disabled) {
+	transform: translate(-2px, -2px);
+	box-shadow: var(--shadow);
+}
+
+.btn:active:not(:disabled),
+.btn[aria-pressed='true'] {
+	transform: translate(3px, 3px);
+	box-shadow: none;
+}
+
+.btn:disabled {
+	cursor: not-allowed;
+	opacity: 0.5;
+}
+
+.btn.purple,
+.btn[aria-pressed='true'] {
+	background: var(--purple);
+	color: var(--white);
+}
+
+.btn.red {
+	background: var(--red);
+}
+
+.btn.black {
+	background: var(--ink);
+	color: var(--white);
+}
+
+input,
+select,
+textarea {
+	width: 100%;
+	background: var(--white);
+	color: var(--ink);
+	border: var(--border);
+	box-shadow: var(--shadow-sm);
+	font: inherit;
+	padding: 0.5rem 0.75rem;
+}
+
+textarea {
+	font-family: var(--mono);
+	font-size: 0.85rem;
+	resize: vertical;
+}
+
+label {
+	display: block;
+	font: 700 0.85rem var(--heading);
+	margin: 0 0 0.35rem;
+}
+
+pre {
+	margin: 0;
+	background: var(--paper);
+	border: var(--border-thin);
+	padding: 0.75rem;
+	font: 0.8rem/1.5 var(--mono);
+	overflow: auto;
+	max-height: 18rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.banner {
+	border: var(--border);
+	box-shadow: var(--shadow);
+	padding: 0.8rem 1.1rem;
+	font-weight: 600;
+	background: var(--red);
+	overflow-wrap: anywhere;
+}
+
+.banner.calm {
+	background: var(--purple-soft);
+}
+
+.chip {
+	display: inline-block;
+	border: var(--border-thin);
+	background: var(--white);
+	font: 0.75rem var(--mono);
+	padding: 0.05rem 0.45rem;
+	overflow-wrap: anywhere;
+}
+
+/* The states. Each also has a word and a mark. */
+.state-pending {
+	background: var(--white);
+	color: var(--ink);
+}
+.state-running {
+	background: var(--purple);
+	color: var(--white);
+}
+.state-completed {
+	background: var(--ink);
+	color: var(--white);
+}
+.state-faulted {
+	background: var(--red);
+	color: var(--ink);
+}
+.state-cancelled {
+	background: repeating-linear-gradient(-45deg, var(--white) 0 6px, var(--purple-soft) 6px 12px);
+	color: var(--ink);
+}
+
+/* A moving stripe: something is going on. */
+.marching {
+	background-image: repeating-linear-gradient(
+		-45deg,
+		var(--purple) 0 10px,
+		var(--ink) 10px 14px
+	);
+	background-size: 200px 100%;
+	animation: march 4s linear infinite;
+}
+
+@keyframes march {
+	to {
+		background-position: 197.99px 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		animation: none !important;
+		transition: none !important;
+	}
+}

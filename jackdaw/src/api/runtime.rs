@@ -9,6 +9,8 @@
 use super::catalog::{CatalogDef, CatalogEntry, EntryKind};
 use super::clock::SharedClock;
 use super::context::WorkflowContext;
+use super::deletion::RunMetadata;
+use super::engine::Status;
 use super::error::{Divergence, Error, Fault, StepError, error_types};
 use super::event::{Event, EventLog};
 use super::task::{BoxFuture, NativeTask, Retry, TaskContext, TaskOptions, TaskTarget};
@@ -21,7 +23,7 @@ use crate::cache::{CacheEntry, CacheProvider, compute_cache_key};
 use crate::dsl::workflow::WorkflowDefinition;
 #[cfg(feature = "yaml")]
 use crate::durableengine::DurableEngine;
-use crate::persistence::PersistenceProvider;
+use crate::persistence::{IndexedRun, PersistenceProvider};
 use crate::workflow::WorkflowCheckpoint;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -91,6 +93,7 @@ pub(crate) struct WorkflowEntry {
     type_id: TypeId,
     pub replay: ReplayMode,
     explicit: bool,
+    pub description: super::registry::WorkflowDescription,
     pub dependencies: Vec<Dependency>,
     pub runner: Arc<dyn Runner>,
 }
@@ -182,6 +185,7 @@ impl Registry {
                 type_id: TypeId::of::<W>(),
                 replay: W::REPLAY,
                 explicit,
+                description: super::registry::WorkflowDescription::of::<W>(),
                 dependencies,
                 runner: Arc::new(TypedRunner::<W>(PhantomData)),
             },
@@ -382,10 +386,19 @@ fn schema_conflict(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum JournalStatus {
+    /// Requested with `Engine::submit` and not started: no engine has claimed it yet.
+    Pending,
     Running,
     Completed,
     Faulted,
     Cancelled,
+}
+
+impl JournalStatus {
+    /// Whether the instance has not ended: it is waiting to be claimed, or running somewhere.
+    pub(crate) fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +460,29 @@ pub(crate) enum LogEntry {
     NewRun { run: u32, input: Value },
 }
 
+/// The checkpoint that stores `snapshot`, a journal's header, for instance `id`.
+pub(crate) fn journal_checkpoint(
+    id: &str,
+    snapshot: &Journal,
+    codec: Option<&dyn super::codec::PayloadCodec>,
+) -> Result<WorkflowCheckpoint, Error> {
+    let current_task = snapshot
+        .steps
+        .values()
+        .next_back()
+        .map(|record| record.name.clone())
+        .unwrap_or_default();
+    let data = serde_json::to_value(snapshot)
+        .map_err(|e| Error::Engine(format!("the journal could not be serialized: {e}")))?;
+    let data = super::codec::encode(codec, &data)?;
+    Ok(WorkflowCheckpoint {
+        instance_id: id.to_string(),
+        current_task,
+        data: json!({ "jackdaw_native": data, "journal_format": JOURNAL_FORMAT }),
+        timestamp: Utc::now(),
+    })
+}
+
 /// The checkpoint format: 2 keeps steps, signals, events and deadlines in the journal log.
 const JOURNAL_FORMAT: u64 = 2;
 
@@ -476,6 +512,7 @@ impl Failure {
             | Error::NonDeterminism(_)
             | Error::Persistence(_)
             | Error::Cache(_)
+            | Error::NotFound(_)
             | Error::Engine(_)
             | Error::Rejected(_)) => Self::Engine(other.to_string()),
         }
@@ -533,6 +570,12 @@ pub(crate) struct Journal {
     pub created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+    /// Labels and annotations given when the run was submitted.
+    #[serde(default, skip_serializing_if = "RunMetadata::is_empty")]
+    pub meta: RunMetadata,
+    /// The input of the first run, once `continue_as_new` has replaced [`input`](Self::input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_input: Option<Value>,
 }
 
 impl Journal {
@@ -556,7 +599,17 @@ impl Journal {
             run: 1,
             created_at: None,
             updated_at: None,
+            meta: RunMetadata::default(),
+            first_input: None,
         }
+    }
+
+    /// A journal for an instance that was requested and has not started: it holds the workflow and its input, and
+    /// whichever engine claims it runs it.
+    pub(crate) fn pending(workflow: WorkflowId, input: Value) -> Self {
+        let mut journal = Self::new(workflow, input);
+        journal.status = JournalStatus::Pending;
+        journal
     }
 
     fn next_order(&mut self) -> u64 {
@@ -603,6 +656,8 @@ impl Journal {
             run: self.run,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            meta: self.meta.clone(),
+            first_input: self.first_input.clone(),
         }
     }
 
@@ -687,7 +742,7 @@ impl Journal {
     /// The instance's outcome, if it has ended.
     pub(crate) fn ended(&self) -> Option<Result<Value, Error>> {
         match self.status {
-            JournalStatus::Running => None,
+            JournalStatus::Pending | JournalStatus::Running => None,
             JournalStatus::Completed => Some(Ok(self.result.clone().unwrap_or(Value::Null))),
             JournalStatus::Cancelled => Some(Err(Error::Cancelled)),
             JournalStatus::Faulted => Some(Err(self.failure.as_ref().map_or_else(
@@ -732,6 +787,7 @@ pub(crate) fn duplicate(result: &Result<Value, Error>) -> Result<Value, Error> {
             Error::Cache(source) => Error::Cache(crate::cache::Error::Cache {
                 message: source.to_string(),
             }),
+            Error::NotFound(message) => Error::NotFound(message.clone()),
             Error::Engine(message) => Error::Engine(message.clone()),
         }),
     }
@@ -1135,12 +1191,106 @@ impl Shared {
         }
     }
 
-    /// Stops every instance task without ending the instances (their journals stay "running").
-    pub(crate) fn abandon_all(&self) {
+    /// Stops every instance task without ending the instances (their journals stay "running"), and returns the ids of
+    /// the instances this engine was running.
+    pub(crate) fn abandon_all(&self) -> Vec<String> {
         for handle in lock(&self.running).drain(..) {
             handle.abort();
         }
-        lock(&self.instances).clear();
+        let mut instances = lock(&self.instances);
+        let ids = instances.keys().cloned().collect();
+        instances.clear();
+        ids
+    }
+
+    /// Gives up this engine's lease on `id`, so that another engine can take the instance over without waiting for the
+    /// lease to run out. Does nothing when leases are off.
+    pub(crate) async fn release_lease(&self, id: &str) {
+        let Some(leasing) = &self.leasing else {
+            return;
+        };
+        if let Err(error) = self.persistence.release_lease(id, &leasing.owner).await {
+            tracing::warn!(instance.id = %id, %error, "a lease could not be released");
+        }
+    }
+
+    /// Gives up this engine's lease on `id` but leaves the instance on offer, so that the next worker to look takes it
+    /// (the instance has not ended). Does nothing when leases are off.
+    pub(crate) async fn yield_lease(&self, id: &str) {
+        let Some(leasing) = &self.leasing else {
+            return;
+        };
+        if let Err(error) = self.persistence.yield_lease(id, &leasing.owner).await {
+            tracing::warn!(instance.id = %id, %error, "a lease could not be yielded");
+        }
+    }
+
+    /// Puts the run in the store's change feed. Returns whether that worked: after a run's last change, its lease is
+    /// kept when it did not, so that another claim records it.
+    pub(crate) async fn record_change(&self, id: &str, run: &IndexedRun) -> bool {
+        match self.persistence.record_change(id, run).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(instance.id = %id, %error, "a change could not be recorded");
+                false
+            }
+        }
+    }
+
+    /// What the store's run index keeps about the run with this journal.
+    pub(crate) fn indexed_run(&self, journal: &Journal) -> IndexedRun {
+        IndexedRun {
+            namespace: journal.workflow.namespace.clone(),
+            name: journal.workflow.name.clone(),
+            version: journal.workflow.version.clone(),
+            status: Status::from(journal.status).name().to_string(),
+            started_at: journal.created_at.unwrap_or_else(|| self.clock.now()),
+        }
+    }
+
+    /// Records a request to run `workflow` as instance `id`, without running it. Returns whether it was recorded now
+    /// (`false`: the instance already exists).
+    pub(crate) async fn submit(
+        &self,
+        workflow: WorkflowId,
+        id: &str,
+        input: Value,
+        meta: RunMetadata,
+    ) -> Result<bool, Error> {
+        let now = self.clock.now();
+        let mut journal = Journal::pending(workflow.clone(), input);
+        journal.meta = meta;
+        journal.created_at = Some(now);
+        journal.updated_at = Some(now);
+        // An empty log: later records are appended to it.
+        journal.logged = true;
+        let checkpoint = journal_checkpoint(id, &journal.header(), self.codec.as_deref())?;
+        if self.persistence.create_checkpoint(checkpoint).await? {
+            if self.persistence.list_instances().await?.is_none() {
+                self.add_to_index(id).await?;
+            }
+            // So that workers find it with a query. If this fails the instance is still stored: a worker's
+            // periodic full scan picks it up.
+            if let Err(error) = self.persistence.offer(id, &workflow.key()).await {
+                tracing::warn!(instance.id = %id, %error, "a submitted instance could not be put on offer");
+            }
+            self.record_change(id, &self.indexed_run(&journal)).await;
+            return Ok(true);
+        }
+        match self.load_header(id).await? {
+            Some(existing) if existing.workflow == workflow => {
+                // The first request may have stopped before it recorded the change.
+                self.record_change(id, &self.indexed_run(&existing)).await;
+                Ok(false)
+            }
+            Some(existing) => Err(Error::invalid(format!(
+                "instance `{id}` already exists and runs {}, not {workflow}",
+                existing.workflow
+            ))),
+            None => Err(Error::invalid(format!(
+                "instance `{id}` already exists and is not a workflow this engine can submit"
+            ))),
+        }
     }
 
     /// Runs a background task (a schedule) that stops with the engine.
@@ -1179,7 +1329,7 @@ impl Shared {
         }
     }
 
-    async fn add_to_index(&self, id: &str) -> Result<(), Error> {
+    pub(crate) async fn add_to_index(&self, id: &str) -> Result<(), Error> {
         let _guard = self.index.lock().await;
         let mut instances = self.indexed().await?;
         if !instances.iter().any(|known| known == id) {
@@ -1225,7 +1375,7 @@ impl Shared {
     }
 
     /// The journal's header (no steps, signals, events or deadlines): enough for status and listing.
-    async fn load_header(&self, id: &str) -> Result<Option<Journal>, Error> {
+    pub(crate) async fn load_header(&self, id: &str) -> Result<Option<Journal>, Error> {
         self.read_journal(id, false).await
     }
 
@@ -1301,6 +1451,12 @@ impl Shared {
         if let Some(core) = self.instance(&id) {
             return Ok(Launched { core });
         }
+        if self.leasing.is_some() && journal.parent.is_none() {
+            // Keep the instance findable by a query if this engine stops before it ends.
+            if let Err(error) = self.persistence.offer(&id, &entry.id.key()).await {
+                tracing::warn!(instance.id = %id, %error, "an instance could not be put on offer");
+            }
+        }
         let span = super::observe::workflow_span(&super::observe::WorkflowSpan {
             workflow: &entry.id,
             instance: &id,
@@ -1330,6 +1486,10 @@ impl Shared {
         }
         journal.created_at.get_or_insert(now);
         journal.updated_at = Some(now);
+        if journal.status == JournalStatus::Pending {
+            // Claimed: from here on it is an instance like any other, and the persist below records that.
+            journal.status = JournalStatus::Running;
+        }
         let fresh = journal.fresh;
         let core = InstanceCore::new(
             id,
@@ -1358,6 +1518,12 @@ impl Shared {
             self.add_to_index(&core.id).await?;
         }
 
+        let root = !core.ephemeral && lock(&core.journal).parent.is_none();
+        if root {
+            let run = self.indexed_run(&lock(&core.journal));
+            self.record_change(&core.id, &run).await;
+        }
+
         if fresh {
             super::observe::workflow_started(&entry.id);
         } else {
@@ -1370,10 +1536,12 @@ impl Shared {
         let weak = Arc::downgrade(self);
         let for_task = Arc::clone(&core);
         let workflow = entry.id.clone();
-        let handle = super::observe::spawn(
-            async move {
+        let handle = super::observe::spawn(async move {
+            let publish = PublishOnDrop(Arc::clone(&for_task));
+            // The workflow's span closes with this block, before its result is published: a caller with the result
+            // finds the span complete, and the clean-up that follows is not part of the run.
+            let (result, recorded) = async {
                 let _running = running;
-                let publish = PublishOnDrop(Arc::clone(&for_task));
                 let mut result = run.await;
                 let self_replay = weak.upgrade().is_some_and(|shared| shared.self_replay);
                 if let Ok(value) = &result
@@ -1391,28 +1559,57 @@ impl Shared {
                 let span = tracing::Span::current();
                 span.record("workflow.run", lock(&for_task.journal).run.max(1));
                 super::observe::workflow_outcome(&span, &result);
-                publish.0.publish(result);
-                if let Some(shared) = weak.upgrade()
-                    && publish.0.ended_durably.load(Ordering::SeqCst)
+                // Recorded before anyone waiting hears of the end, so that they find it in the feed.
+                let mut recorded = true;
+                if root
+                    && for_task.ended_durably.load(Ordering::SeqCst)
+                    && let Some(shared) = weak.upgrade()
                 {
-                    shared.forget(&publish.0.id);
-                    if let Some(leasing) = &shared.leasing
-                        && let Err(error) = shared
-                            .persistence
-                            .release_lease(&publish.0.id, &leasing.owner)
-                            .await
-                    {
-                        tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
-                    }
+                    let run = shared.indexed_run(&lock(&for_task.journal));
+                    recorded = shared.record_change(&for_task.id, &run).await;
+                }
+                (result, recorded)
+            }
+            .instrument(span)
+            .await;
+            publish.0.publish(result);
+            if let Some(shared) = weak.upgrade()
+                && for_task.ended_durably.load(Ordering::SeqCst)
+            {
+                shared.forget(&for_task.id);
+                let mut recorded = recorded;
+                if root {
+                    let created_at = lock(&for_task.journal).created_at;
+                    recorded &= shared.finish_deletion(&for_task.id, created_at).await;
+                }
+                if recorded
+                    && let Some(leasing) = &shared.leasing
+                    && let Err(error) = shared
+                        .persistence
+                        .release_lease(&for_task.id, &leasing.owner)
+                        .await
+                {
+                    tracing::warn!(instance.id = %for_task.id, %error, "a lease could not be released");
                 }
             }
-            .instrument(span),
-        );
+        });
         if let Some(leasing) = &self.leasing {
             *lock(&core.lease_until) = Some(super::clock::after(now, leasing.ttl));
         }
         let _ = core.abort.set(handle.abort_handle());
         self.remember(&core, handle);
+        if root {
+            // The cancellation that came with a deletion request may have been lost with an earlier engine. The instance
+            // is running now, so a failure to look is only logged.
+            let created_at = lock(&core.journal).created_at;
+            match self.deletion_requested(&core.id, created_at).await {
+                Ok(Some(_)) => core.request_cancel(),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(instance.id = %core.id, %error, "a deletion request could not be read");
+                }
+            }
+        }
         Ok(Launched { core })
     }
 
@@ -1536,6 +1733,10 @@ impl Shared {
             // The run's opening event comes first, then its tasks' (which it writes after sending the opening one):
             // the channel is read before the store, and the store only once the opening event is in.
             let mut opened = false;
+            if let Some(shared) = weak.upgrade() {
+                let run = shared.indexed_run(&lock(&for_task.journal));
+                shared.record_change(&publish.0.id, &run).await;
+            }
             let mut tick = tokio::time::interval(TASK_EVENT_POLL);
             let mut result = Err(Error::Engine(
                 "the workflow ended without producing a result".to_string(),
@@ -1585,10 +1786,16 @@ impl Shared {
             }
             for_task.finish(&result);
             for_task.log.close();
+            let mut recorded = true;
+            if ended && let Some(shared) = weak.upgrade() {
+                let run = shared.indexed_run(&lock(&for_task.journal));
+                recorded = shared.record_change(&publish.0.id, &run).await;
+            }
             publish.0.publish(result);
             if let Some(shared) = weak.upgrade() {
                 shared.forget(&publish.0.id);
                 if ended
+                    && recorded
                     && let Some(leasing) = &shared.leasing
                     && let Err(error) = shared
                         .persistence
@@ -2380,21 +2587,7 @@ impl InstanceCore {
         snapshot: &Journal,
         codec: Option<&dyn super::codec::PayloadCodec>,
     ) -> Result<WorkflowCheckpoint, Error> {
-        let current_task = snapshot
-            .steps
-            .values()
-            .next_back()
-            .map(|record| record.name.clone())
-            .unwrap_or_default();
-        let data = serde_json::to_value(snapshot)
-            .map_err(|e| Error::Engine(format!("the journal could not be serialized: {e}")))?;
-        let data = super::codec::encode(codec, &data)?;
-        Ok(WorkflowCheckpoint {
-            instance_id: self.id.clone(),
-            current_task,
-            data: json!({ "jackdaw_native": data, "journal_format": JOURNAL_FORMAT }),
-            timestamp: Utc::now(),
-        })
+        journal_checkpoint(&self.id, snapshot, codec)
     }
 
     // ---- signals, queries and events from outside ----
@@ -2605,6 +2798,9 @@ impl InstanceCore {
                     .deadlines
                     .insert(WORKFLOW_DEADLINE.to_string(), deadline);
             }
+            if journal.first_input.is_none() {
+                journal.first_input = Some(journal.input.clone());
+            }
             journal.input = input.clone();
             journal.result = None;
             journal.run
@@ -2628,6 +2824,11 @@ impl InstanceCore {
             && self.replay_only.is_none()
             && let Ok(shared) = self.shared()
         {
+            let root = lock(&self.journal).parent.is_none();
+            if root {
+                let run = shared.indexed_run(&lock(&self.journal));
+                shared.record_change(&self.id, &run).await;
+            }
             // The new run is complete in the log from the marker on; the older runs' records can go.
             let persistence = Arc::clone(&shared.persistence);
             drop(shared);
@@ -3597,6 +3798,7 @@ pub(crate) async fn replay_instance(
             | Error::Cancelled
             | Error::Timeout { .. }
             | Error::Invalid(_)
+            | Error::NotFound(_)
             | Error::Engine(_)
             | Error::Rejected(_),
         ) => Ok(None),

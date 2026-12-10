@@ -36,14 +36,18 @@ WORKDIR /build
 # This layer will be cached as long as dependencies don't change
 # =============================================================================
 COPY Cargo.toml Cargo.lock ./
-COPY jackdaw/Cargo.toml ./jackdaw/Cargo.toml
+COPY jackdaw/Cargo.toml jackdaw/build.rs ./jackdaw/
 COPY jackdaw-macros/Cargo.toml ./jackdaw-macros/Cargo.toml
 COPY jackdaw-cli/Cargo.toml ./jackdaw-cli/Cargo.toml
+# Not built here, but a member of the workspace: cargo needs its manifest and targets to load it.
+COPY jackdaw-operator/Cargo.toml ./jackdaw-operator/Cargo.toml
 
 # Create dummy source files to build dependencies
 # This allows cargo to compile all dependencies without the actual source.
 # The jackdaw and jackdaw-cli manifests declare [[test]] targets, and cargo requires their files to exist.
-RUN mkdir -p jackdaw/src jackdaw/tests jackdaw-macros/src jackdaw-cli/src jackdaw-cli/tests && \
+RUN mkdir -p jackdaw/src jackdaw/tests jackdaw-macros/src jackdaw-cli/src jackdaw-cli/tests jackdaw-operator/src && \
+    touch jackdaw-operator/src/lib.rs && \
+    echo "fn main() {}" > jackdaw-operator/src/main.rs && \
     echo "pub fn lib() {}" > jackdaw/src/lib.rs && \
     touch jackdaw-macros/src/lib.rs && \
     echo "fn main() {}" > jackdaw-cli/src/main.rs && \

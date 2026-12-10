@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// The workflow's input.
-#[derive(Debug, Serialize, Deserialize, Config)]
+#[derive(Debug, Serialize, Deserialize, Config, JsonSchema)]
 pub struct Reports {
     /// The day of the first report; the second is the day after
     #[serde(default = "first_day")]
