@@ -95,7 +95,8 @@ jobs:
 
   web:
     name: Web UI
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: on 26.04, `playwright install --with-deps` cannot locate the font packages it asks apt for.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: web
