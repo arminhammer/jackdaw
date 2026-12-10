@@ -1370,10 +1370,12 @@ impl Shared {
         let weak = Arc::downgrade(self);
         let for_task = Arc::clone(&core);
         let workflow = entry.id.clone();
-        let handle = super::observe::spawn(
-            async move {
+        let handle = super::observe::spawn(async move {
+            let publish = PublishOnDrop(Arc::clone(&for_task));
+            // The workflow's span closes with this block, before its result is published: a caller with the result
+            // finds the span complete, and the clean-up that follows is not part of the run.
+            let result = async {
                 let _running = running;
-                let publish = PublishOnDrop(Arc::clone(&for_task));
                 let mut result = run.await;
                 let self_replay = weak.upgrade().is_some_and(|shared| shared.self_replay);
                 if let Ok(value) = &result
@@ -1391,23 +1393,25 @@ impl Shared {
                 let span = tracing::Span::current();
                 span.record("workflow.run", lock(&for_task.journal).run.max(1));
                 super::observe::workflow_outcome(&span, &result);
-                publish.0.publish(result);
-                if let Some(shared) = weak.upgrade()
-                    && publish.0.ended_durably.load(Ordering::SeqCst)
+                result
+            }
+            .instrument(span)
+            .await;
+            publish.0.publish(result);
+            if let Some(shared) = weak.upgrade()
+                && publish.0.ended_durably.load(Ordering::SeqCst)
+            {
+                shared.forget(&publish.0.id);
+                if let Some(leasing) = &shared.leasing
+                    && let Err(error) = shared
+                        .persistence
+                        .release_lease(&publish.0.id, &leasing.owner)
+                        .await
                 {
-                    shared.forget(&publish.0.id);
-                    if let Some(leasing) = &shared.leasing
-                        && let Err(error) = shared
-                            .persistence
-                            .release_lease(&publish.0.id, &leasing.owner)
-                            .await
-                    {
-                        tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
-                    }
+                    tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
                 }
             }
-            .instrument(span),
-        );
+        });
         if let Some(leasing) = &self.leasing {
             *lock(&core.lease_until) = Some(super::clock::after(now, leasing.ttl));
         }
