@@ -9,14 +9,91 @@ The workspace publishes three crates with the same version: `jackdaw-wf` (the li
 
 ## [Unreleased]
 
+The next release is 0.4.0 (the workspace version is already 0.4.0).
+
 ### Changed
 
+- **Breaking:** every workflow input, and the argument of every `#[signal]` and `#[update]`, must implement
+  `JsonSchema`, in addition to the `serde` traits. The bound is on `WorkflowDef::In` and on `SignalHandler::new` and
+  `UpdateHandler::new`, through the new `api::Payload` trait, so a type without `#[derive(JsonSchema)]` does not
+  compile. There is no feature flag and no opt-out. A control plane uses the schemas to reject a bad input or message,
+  naming the field, before it reaches a workflow. Add the derive to the input type and to the types inside it
+  (`jackdaw::prelude` exports `JsonSchema`; `#[schemars(crate = "jackdaw::schemars")]` points the derive at the
+  re-exported crate).
 - **Breaking for code that uses redb types with jackdaw:** `redb` is now 5 (was 4). `RedbPersistence::db`,
   `RedbCache::new` and the `*_TABLE` definitions in `providers::persistence::redb` are redb types, so a program that
   passes in or reads its own `redb::Database` must move to redb 5 too. Programs that use `Redb::open` or
   `RedbPersistence::new` need no change.
 - `jsonschema` is now 0.62 (was 0.61), with its fixes to how `$ref`, `$dynamicRef` and `$schema` resolve. The HTTP
   listener may judge a request differently against an OpenAPI schema that depends on those.
+
+### Fixed
+
+- Postgres stores that start together on an empty database no longer fail to create the schema.
+- Deleting an instance also removes the messages queued for it, so they cannot reach a later instance with its id.
+
+### Added
+
+- `Engine::submit` records a request to run a workflow, by `WorkflowId` and a JSON input, without running it. The
+  instance is `Status::Pending` until an engine on the same store that registers the workflow claims it. The submitting
+  engine need not register the workflow. An id that exists for the same workflow records nothing (`created: false`).
+- `Engine::serve` makes an engine a worker: it claims pending instances for the workflows it registers and takes over
+  instances whose engine stopped, at each `poll_interval`, until `shutdown`. `Engine::recover` claims pending instances
+  too (`Recovery::started`).
+- `Engine::shutdown` releases the engine's leases, so another engine takes its instances over at its next look instead
+  of when the leases run out.
+- `jackdaw::server` (feature `server`): the `Control` trait (submit, get, list, signal, cancel runs by name and id, with
+  no Rust types) implemented by `Engine`, and `server::router`, a JSON API over it as an axum `Router`. The control
+  engine registers no workflows; workers on the same store run what it submits.
+- Worker registry: a serving engine writes a record of its workflows (identity, input schema, signal and update schemas)
+  to the store every 10 seconds and removes it on shutdown. `Engine::workers` and `Engine::workflow_catalog` read the
+  records renewed in the last 30 seconds. `server::Control` gains `workflows` and `workers` (`GET /v1/workflows`,
+  `GET /v1/workers`, MCP tools `list_workflows` and `list_workers`). `Control::submit` and `signal` for an `Engine`
+  check input and signal arguments against the registered JSON Schema (an unknown signal is refused too); with no live
+  worker for the workflow the request is accepted unchecked. The MCP server lists one `start_<ns>_<name>_v<version>`
+  tool per registered workflow, with the workflow's input schema.
+- `jackdaw::server::mcp` (feature `mcp-server`): the control plane as an MCP server with the tools `submit_run`,
+  `get_run`, `list_runs`, `signal_run` and `cancel_run`. `server::router` serves it at `/mcp` (Streamable HTTP, with
+  `server::Options::mcp_allowed_hosts` for the `Host` check), and `ControlServer::serve_stdio` serves it on stdio.
+- `Engine::signal_instance` and `Engine::cancel_instance`: signal or cancel an instance by id and name, locally or
+  through the store for an instance another engine runs or will run (including one that is still `Pending`).
+- `Error::NotFound`: no such instance. It replaces the `Error::Engine` message "workflow instance ... was not found".
+- Change feed: `PersistenceProvider::record_change`, `list_changes` and `current_revision` (in-memory, SQLite and
+  PostgreSQL), `Engine::revision` and `Engine::changes`, and `server::Control::changes` (`GET /v1/changes`, MCP tool
+  `list_changes`). The engine records a run when it appears and when its status changes, not at every step, and a
+  purge records the removal. Revisions become visible in order, and a reader sees each run once with its latest change.
+- A web UI for the server (`web/`, SvelteKit; feature `ui`, `server::ui`): runs on a board or in a table by state, live
+  from the change feed; a timeline of each run's tasks with retries, errors, timers and output; start, signal, cancel
+  and delete. Build it with `npm run build` in `web/` before building the server. `jackdaw-operator` serves it at `/`.
+- A Helm chart (`chart/`) for the server and your workers, over your own Postgres or a throwaway one, and a Dockerfile
+  for the server (`jackdaw-operator/Dockerfile`). `jackdaw-operator` reads `JACKDAW_LISTEN` and
+  `JACKDAW_MCP_ALLOWED_HOSTS`, and stops on `SIGTERM`.
+- Pagination of runs: `Engine::page` and `Engine::count`, `ListFilter::order`, `after`, `search` and `id_prefix`,
+  and `api::{Page, RunCount, RunOrder}`. `GET /v1/runs` and the MCP tool `list_runs` return a page of 50 (at most 500)
+  with `next` for `after`; `GET /v1/counts` and `count_runs` count runs by workflow version and status. The
+  `WorkflowRun` API honours `limit` and `continue`. The web UI loads only the page it shows. The in-memory, SQLite and
+  PostgreSQL stores answer from a run index (`PersistenceProvider::query_runs` and `count_runs`;
+  `record_change` takes the `IndexedRun`). The index holds runs started or changed by 0.4.0 or later: runs that ended
+  under an earlier version are in `Engine::list` but not in pages or counts.
+- `server::Control::history` and `server::RunEvent` (`GET /v1/runs/{id}/history`, MCP tool `get_run_history`).
+- The server refuses (`403`) a change that a browser says another site requested.
+- `Engine::delete` removes a run whatever its state: a running one is cancelled first and removed when it has ended.
+  `server::Control::delete`, `DELETE /v1/runs/{id}`, MCP tool `delete_run`.
+- Labels and annotations on runs: `api::RunMetadata`, `Engine::submit_with_metadata`, and `labels` and `annotations` on
+  `server::SubmitRequest` and `RunSummary`. `RunSummary` also has the run's first `input` and `deletion_requested_at`,
+  and `InstanceInfo` and `InstanceDetails` have the matching fields.
+- `jackdaw-operator`: a `WorkflowRun` API (`runs.jackdaw.dev/v1alpha1`) with discovery, get, list, watch, create, delete
+  and `kubectl get` tables, and a binary that serves it with the jackdaw server API. A run is a resource when its id is
+  `<namespace>.<name>`. It has no authentication or TLS yet.
+- `PersistenceProvider::offer`, `yield_lease` and `list_claimable`: a store can answer "which offered instances of these
+  workflows have a free or expired lease" without reading any instance. The in-memory, SQLite and PostgreSQL stores do
+  (a nullable `workflow` column and an index on `workflow_leases`, added to existing databases when the store is opened).
+  `serve` uses it between a full read at start and one every five minutes, and falls back to the full read for a store
+  that returns `None` (the default, and redb). `serve` now requires `EngineBuilder::lease`.
+- `WorkflowDef::input_schema()`, and `name()` and `schema()` on `SignalHandler` and `UpdateHandler`.
+- `jackdaw::schemars`, a re-export of the crate. Its `chrono04` and `uuid1` features are on, so `DateTime<Utc>` and
+  `Uuid` fields have schemas.
+- The `jackdaw-operator` crate (a skeleton), the home of the Kubernetes integration. See `jackdaw-operator/docs/design.md`.
 
 ## [0.3.0] - 2026-11-24
 

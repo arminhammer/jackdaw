@@ -1,0 +1,77 @@
+{{- range .Values.workers }}
+{{- $worker := required "every entry of workers needs a name" .name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "jackdaw.fullname" $ }}-{{ $worker }}
+  labels:
+    {{- include "jackdaw.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: worker-{{ $worker }}
+spec:
+  replicas: {{ if hasKey . "replicas" }}{{ .replicas }}{{ else }}1{{ end }}
+  selector:
+    matchLabels:
+      {{- include "jackdaw.selector" $ | nindent 6 }}
+      app.kubernetes.io/component: worker-{{ $worker }}
+  template:
+    metadata:
+      {{- with $.Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "jackdaw.selector" $ | nindent 8 }}
+        app.kubernetes.io/component: worker-{{ $worker }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "jackdaw.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .terminationGracePeriodSeconds | default 30 }}
+      {{- if $.Values.postgresql.enabled }}
+      initContainers:
+        {{- include "jackdaw.waitForPostgres" $ | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ required (printf "worker %s needs an image" $worker) .image | quote }}
+          {{- with .command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- include "jackdaw.databaseEnv" $ | nindent 12 }}
+            {{- with .env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

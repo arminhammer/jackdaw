@@ -59,7 +59,7 @@ async fn double(n: u64) -> Result<u64, TaskError> {
 }
 
 /// The workflow's input, read from `DOUBLES_` environment variables.
-#[derive(Debug, Serialize, Deserialize, Config)]
+#[derive(Debug, Serialize, Deserialize, Config, JsonSchema)]
 pub struct Number {
     /// What to double twice
     #[serde(default = "answer")]

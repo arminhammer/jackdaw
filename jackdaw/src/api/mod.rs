@@ -9,6 +9,7 @@ mod catalog;
 mod clock;
 mod codec;
 mod context;
+mod deletion;
 mod duration;
 mod engine;
 mod error;
@@ -22,6 +23,7 @@ mod limits;
 #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
 pub(crate) mod listener;
 pub(crate) mod observe;
+mod registry;
 mod runtime;
 mod schedule;
 mod store;
@@ -30,18 +32,21 @@ mod task;
 mod validate;
 mod workflow;
 
+pub use crate::persistence::RunOrder;
 #[cfg(feature = "yaml")]
 pub use catalog::{CatalogDef, CatalogTaskRef, CatalogWorkflowRef};
 pub use clock::{Clock, SystemClock};
 pub use codec::PayloadCodec;
 pub use context::{Branch, Condition, Either, ForEach, Step, WorkflowContext, race};
+pub use deletion::{Deletion, RunMetadata};
 pub use duration::DurationExt;
 #[cfg(feature = "yaml")]
 #[allow(deprecated)]
 pub use engine::set_yaml_trace;
 pub use engine::{
     Engine, EngineBuilder, ExecuteOptions, ExecutionHandle, InstanceDetails, InstanceInfo,
-    IntoTaskSet, ListFilter, PendingTimer, Recovery, Status, Unrecoverable,
+    IntoTaskSet, ListFilter, Page, PendingTimer, Recovery, RunCount, Status, Submitted,
+    Unrecoverable,
 };
 pub use error::{
     Divergence, Error, Fault, StepError, TaskError, UpdateError, WorkflowError, WorkflowResult,
@@ -57,6 +62,7 @@ pub use helpers::{ProcessOutput, Script, Shell};
 pub use helpers::{Request, Response};
 #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
 pub use listener::Listener;
+pub use registry::{HandlerDescription, WorkerInfo, WorkflowCatalogEntry, WorkflowDescription};
 pub use schedule::{CatchUp, Cron, Overlap, Schedule};
 #[cfg(feature = "postgres")]
 pub use store::Postgres;
@@ -71,8 +77,8 @@ pub use validate::{Issue, Severity, Validation};
 #[cfg(feature = "yaml")]
 pub use workflow::Workflow;
 pub use workflow::{
-    QueryRef, RunTarget, Runnable, SignalRef, SyncWorkflowContext, UpdateRef, WorkflowContextView,
-    WorkflowDef, WorkflowId, WorkflowInfo, WorkflowRef,
+    Payload, QueryRef, RunTarget, Runnable, SignalRef, SyncWorkflowContext, UpdateRef,
+    WorkflowContextView, WorkflowDef, WorkflowId, WorkflowInfo, WorkflowRef,
 };
 
 /// What the macros' generated code refers to. Re-exported at `jackdaw::__private`; not part of the API.

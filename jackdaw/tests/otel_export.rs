@@ -65,7 +65,7 @@ paths:
       responses: { '200': { description: twice the number } }
 "#;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, JsonSchema)]
 struct Number {
     n: u64,
 }

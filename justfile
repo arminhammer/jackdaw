@@ -310,14 +310,37 @@ docker-build-all: docker-build-linux build-macos-universal
 # Release Management
 # ============================================================================
 
+# Build the web UI into jackdaw/ui-dist, which the `ui` feature embeds
+web:
+    cd web && npm ci && npm run build
+
+# End-to-end tests of the web UI in a browser (once: `cd web && npx playwright install chromium`)
+test-e2e:
+    cd web && npm ci && npm run test:e2e
+
+# Install the Helm chart in a one-node Kubernetes cluster (a testcontainer) and use it. Needs helm and a Docker or
+# Podman API that runs privileged containers
+test-kind:
+    cargo test -p jackdaw-operator --test kind -- --ignored --nocapture
+
 # Package and verify the published crates without uploading
-publish-dry-run:
-    cargo publish --dry-run --locked -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
+publish-dry-run: web
+    cargo package --list --allow-dirty -p jackdaw-wf | grep -x ui-dist/index.html
+    # `--allow-dirty`: cargo counts the built UI, which git ignores, as an uncommitted change.
+    cargo publish --dry-run --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
 
 # Publish jackdaw-wf-macros, jackdaw-wf and jackdaw-cli (cargo orders them) to crates.io. Irreversible: run publish-dry-run first
-publish-crate:
+publish-crate: web
     #!/usr/bin/env bash
     set -euo pipefail
+    # Publishing needs `--allow-dirty` for the built UI, so check here that nothing else is uncommitted.
+    changes=$(git status --porcelain -- Cargo.toml Cargo.lock jackdaw jackdaw-macros jackdaw-cli)
+    if [ -n "$changes" ]; then
+        echo "Commit these first:" >&2
+        echo "$changes" >&2
+        exit 1
+    fi
+    cargo package --list --allow-dirty -p jackdaw-wf | grep -x ui-dist/index.html
     echo "Publishing jackdaw-wf-macros, jackdaw-wf and jackdaw-cli to crates.io..."
-    cargo publish --locked -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
+    cargo publish --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
     echo "✓ Published to crates.io"

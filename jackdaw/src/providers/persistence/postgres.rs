@@ -1,11 +1,13 @@
 //! A store in a Postgres database, for several engine processes on one database.
 use crate::persistence::{
-    Error, JournalRecord, Lease, PersistenceProvider, Result, SerializationSnafu,
+    Change, Error, IndexedCount, IndexedRun, JournalRecord, Lease, PersistenceProvider, Result,
+    RunKey, RunOrder, RunQuery, SerializationSnafu,
 };
 use crate::workflow::{WorkflowCheckpoint, WorkflowEvent};
 use async_trait::async_trait;
 use snafu::prelude::*;
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::{Postgres, QueryBuilder};
 
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -41,17 +43,7 @@ impl PostgresPersistence {
                 message: format!("Failed to connect to PostgreSQL: {e}"),
             })?;
 
-        // Initialize schema - execute statements individually since PostgreSQL
-        // prepared statements don't support multiple statements
-        let schema_sql = include_str!("./sql/persistence_postgres.sql");
-        for statement in schema_sql.split(';').filter(|s| !s.trim().is_empty()) {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .map_err(|e| Error::Database {
-                    message: format!("Failed to execute schema statement: {e}"),
-                })?;
-        }
+        Self::create_schema(&pool).await?;
 
         Ok(Self { pool })
     }
@@ -61,19 +53,24 @@ impl PostgresPersistence {
     /// # Errors
     /// Returns an error if the schema initialization fails or if there are database connectivity issues.
     pub async fn with_pool(pool: PgPool) -> Result<Self> {
-        // Initialize schema - execute statements individually since PostgreSQL
-        // prepared statements don't support multiple statements
-        let schema_sql = include_str!("./sql/persistence_postgres.sql");
-        for statement in schema_sql.split(';').filter(|s| !s.trim().is_empty()) {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .map_err(|e| Error::Database {
-                    message: format!("Failed to execute schema statement: {e}"),
-                })?;
-        }
+        Self::create_schema(&pool).await?;
 
         Ok(Self { pool })
+    }
+
+    /// Creates the tables, and adds what the claim query needs to a `workflow_leases` table made by an older version.
+    async fn create_schema(pool: &PgPool) -> Result<()> {
+        let schema = include_str!("./sql/persistence_postgres.sql").split(';');
+        let migrations = [
+            "ALTER TABLE workflow_leases ADD COLUMN IF NOT EXISTS workflow TEXT",
+            "CREATE INDEX IF NOT EXISTS workflow_leases_claim ON workflow_leases (workflow, expires_at) \
+             WHERE workflow IS NOT NULL",
+        ];
+        crate::providers::create_postgres_schema(pool, schema.chain(migrations).collect())
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to create the schema: {e}"),
+            })
     }
 
     /// Get the event type name for a ``WorkflowEvent``
@@ -99,6 +96,39 @@ impl PostgresPersistence {
             WorkflowEvent::WorkflowContinuedAsNew { .. } => "WorkflowContinuedAsNew",
             WorkflowEvent::EventEmitted { .. } => "EventEmitted",
         }
+    }
+}
+
+/// The conditions of `query`, other than its place in the order.
+fn push_conditions(sql: &mut QueryBuilder<Postgres>, query: &RunQuery) {
+    if let Some(status) = &query.status {
+        sql.push(" AND status = ").push_bind(status.clone());
+    }
+    if let Some(workflow) = &query.workflow {
+        sql.push(" AND (namespace || '/' || name = ")
+            .push_bind(workflow.clone());
+        sql.push(" OR namespace || '/' || name || '/' || version = ")
+            .push_bind(workflow.clone())
+            .push(")");
+    }
+    // `strpos` rather than `LIKE`: the text is not a pattern.
+    if let Some(part) = &query.search {
+        sql.push(" AND strpos(lower(instance_id), ")
+            .push_bind(part.to_lowercase())
+            .push(") > 0");
+    }
+    if let Some(prefix) = &query.id_prefix {
+        sql.push(" AND strpos(instance_id, ")
+            .push_bind(prefix.clone())
+            .push(") = 1");
+    }
+    if let Some(after) = query.started_after {
+        sql.push(" AND started_at > ")
+            .push_bind(after.timestamp_micros());
+    }
+    if let Some(before) = query.started_before {
+        sql.push(" AND started_at < ")
+            .push_bind(before.timestamp_micros());
     }
 }
 
@@ -284,6 +314,7 @@ impl PersistenceProvider for PostgresPersistence {
             "workflow_events",
             "workflow_journal",
             "workflow_leases",
+            "workflow_messages",
         ] {
             // `table` is one of the constants above, never input.
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -296,9 +327,185 @@ impl PersistenceProvider for PostgresPersistence {
                 message: format!("Failed to delete from {table}: {e}"),
             })?;
         }
+        // The removal enters the change feed in the same transaction, if the instance was ever in it.
+        let revision: Option<i64> = sqlx::query_scalar(
+            "UPDATE workflow_revision SET value = value + 1 WHERE id = 1 AND EXISTS \
+             (SELECT 1 FROM workflow_changes WHERE instance_id = $1 AND NOT deleted) RETURNING value",
+        )
+        .bind(instance_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to take a revision: {e}"),
+        })?;
+        if let Some(revision) = revision {
+            sqlx::query(
+                "UPDATE workflow_changes SET revision = $1, deleted = TRUE WHERE instance_id = $2",
+            )
+            .bind(revision)
+            .bind(instance_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to record a deletion: {e}"),
+            })?;
+        }
         transaction.commit().await.map_err(|e| Error::Database {
             message: format!("Failed to commit the deletion: {e}"),
         })
+    }
+
+    async fn record_change(&self, instance_id: &str, run: &IndexedRun) -> Result<()> {
+        let db = |e: sqlx::Error| Error::Database {
+            message: format!("Failed to record a change: {e}"),
+        };
+        let mut transaction = self.pool.begin().await.map_err(db)?;
+        // The counter row stays locked until commit, so revisions become visible in order.
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE workflow_revision SET value = value + 1 WHERE id = 1 RETURNING value",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO workflow_changes \
+             (instance_id, revision, created, deleted, namespace, name, version, status, started_at) \
+             VALUES ($1, $2, $3, FALSE, $4, $5, $6, $7, $8) \
+             ON CONFLICT (instance_id) DO UPDATE SET revision = excluded.revision, deleted = FALSE, \
+             namespace = excluded.namespace, name = excluded.name, version = excluded.version, status = excluded.status, \
+             created = CASE WHEN workflow_changes.deleted THEN excluded.revision ELSE workflow_changes.created END, \
+             started_at = CASE WHEN workflow_changes.deleted THEN excluded.started_at \
+             ELSE workflow_changes.started_at END",
+        )
+        .bind(instance_id)
+        .bind(revision)
+        .bind(revision)
+        .bind(&run.namespace)
+        .bind(&run.name)
+        .bind(&run.version)
+        .bind(&run.status)
+        .bind(run.started_at.timestamp_micros())
+        .execute(&mut *transaction)
+        .await
+        .map_err(db)?;
+        transaction.commit().await.map_err(db)
+    }
+
+    async fn query_runs(&self, query: &RunQuery) -> Result<Option<Vec<RunKey>>> {
+        let mut sql = QueryBuilder::<Postgres>::new(
+            "SELECT instance_id, started_at FROM workflow_changes WHERE NOT deleted",
+        );
+        push_conditions(&mut sql, query);
+        if let Some(after) = &query.after {
+            let time = after.started_at.timestamp_micros();
+            match query.order {
+                RunOrder::OldestFirst => {
+                    sql.push(" AND (started_at, instance_id) > (")
+                        .push_bind(time);
+                    sql.push(", ")
+                        .push_bind(after.instance_id.clone())
+                        .push(")");
+                }
+                RunOrder::NewestFirst => {
+                    sql.push(" AND (started_at, instance_id) < (")
+                        .push_bind(time);
+                    sql.push(", ")
+                        .push_bind(after.instance_id.clone())
+                        .push(")");
+                }
+                RunOrder::Id => {
+                    sql.push(" AND instance_id > ")
+                        .push_bind(after.instance_id.clone());
+                }
+            }
+        }
+        sql.push(match query.order {
+            RunOrder::OldestFirst => " ORDER BY started_at, instance_id",
+            RunOrder::NewestFirst => " ORDER BY started_at DESC, instance_id DESC",
+            RunOrder::Id => " ORDER BY instance_id",
+        });
+        if let Some(limit) = query.limit {
+            sql.push(" LIMIT ")
+                .push_bind(i64::try_from(limit).unwrap_or(i64::MAX));
+        }
+        let rows: Vec<(String, i64)> =
+            sql.build_query_as()
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| Error::Database {
+                    message: format!("Failed to list runs: {e}"),
+                })?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|(instance_id, started_at)| RunKey {
+                    instance_id,
+                    started_at: chrono::DateTime::from_timestamp_micros(started_at)
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        ))
+    }
+
+    async fn count_runs(&self, query: &RunQuery) -> Result<Option<Vec<IndexedCount>>> {
+        let mut sql = QueryBuilder::<Postgres>::new(
+            "SELECT namespace, name, version, status, COUNT(*) FROM workflow_changes WHERE NOT deleted",
+        );
+        push_conditions(&mut sql, query);
+        sql.push(
+            " GROUP BY namespace, name, version, status ORDER BY namespace, name, version, status",
+        );
+        let rows: Vec<(String, String, String, String, i64)> = sql
+            .build_query_as()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to count runs: {e}"),
+            })?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|(namespace, name, version, status, count)| IndexedCount {
+                    namespace,
+                    name,
+                    version,
+                    status,
+                    count: u64::try_from(count).unwrap_or(0),
+                })
+                .collect(),
+        ))
+    }
+
+    async fn list_changes(&self, since: u64, limit: usize) -> Result<Option<Vec<Change>>> {
+        let rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
+            "SELECT instance_id, revision, created, deleted FROM workflow_changes WHERE revision > $1 \
+             ORDER BY revision LIMIT $2",
+        )
+        .bind(i64::try_from(since).unwrap_or(i64::MAX))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to list changes: {e}"),
+        })?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|(instance_id, revision, created, deleted)| Change {
+                    instance_id,
+                    revision: u64::try_from(revision).unwrap_or(0),
+                    created: u64::try_from(created).unwrap_or(0),
+                    deleted,
+                })
+                .collect(),
+        ))
+    }
+
+    async fn current_revision(&self) -> Result<Option<u64>> {
+        let revision: i64 = sqlx::query_scalar("SELECT value FROM workflow_revision WHERE id = 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to read the revision: {e}"),
+            })?;
+        Ok(Some(u64::try_from(revision).unwrap_or(0)))
     }
 
     fn supports_leases(&self) -> bool {
@@ -351,6 +558,69 @@ impl PersistenceProvider for PostgresPersistence {
                 message: format!("Failed to release a lease: {e}"),
             })?;
         Ok(())
+    }
+
+    async fn offer(&self, instance_id: &str, workflow: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO workflow_leases (instance_id, owner, expires_at, workflow) VALUES ($1, '', 0, $2) \
+             ON CONFLICT (instance_id) DO UPDATE SET workflow = excluded.workflow",
+        )
+        .bind(instance_id)
+        .bind(workflow)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to offer an instance: {e}"),
+        })?;
+        Ok(())
+    }
+
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE workflow_leases SET owner = '', expires_at = 0 WHERE instance_id = $1 AND owner = $2",
+        )
+        .bind(instance_id)
+        .bind(owner)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to yield a lease: {e}"),
+        })?;
+        Ok(())
+    }
+
+    async fn list_claimable(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<String>>> {
+        if workflows.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let marks = (1..=workflows.len())
+            .map(|n| format!("${n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (at, cap) = (workflows.len() + 1, workflows.len() + 2);
+        // `marks` is only placeholders, never input.
+        let sql = format!(
+            "SELECT instance_id FROM workflow_leases WHERE workflow IN ({marks}) AND expires_at <= ${at} \
+             ORDER BY expires_at, instance_id LIMIT ${cap}"
+        );
+        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+        for workflow in workflows {
+            query = query.bind(workflow);
+        }
+        let ids = query
+            .bind(now.timestamp_millis())
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to list claimable instances: {e}"),
+            })?;
+        Ok(Some(ids))
     }
 
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {

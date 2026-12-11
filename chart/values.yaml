@@ -1,0 +1,84 @@
+# The server has no authentication and no TLS. Anyone who can reach its Service can start, signal, cancel and delete
+# runs. The Service is cluster-internal by default; reach it with `kubectl port-forward`.
+
+image:
+  repository: ghcr.io/arminhammer/jackdaw-operator
+  # The chart's appVersion unless set.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The server keeps nothing itself, so it can run as several replicas.
+replicaCount: 1
+
+# The Postgres database the server and the workers share. Set exactly one of `url`, `existingSecret` and
+# `postgresql.enabled`.
+database:
+  # postgres://user:password@host:5432/database. The chart puts it in a Secret.
+  url: ""
+  # A Secret you manage that holds the URL, under `secretKey`.
+  existingSecret: ""
+  secretKey: url
+
+# A single Postgres pod for trying the chart out: no backups, no replication, no upgrades. Use your own database for
+# anything you want to keep.
+postgresql:
+  enabled: false
+  image: docker.io/library/postgres:17-alpine
+  # Generated on install and kept on upgrade unless set. Letters and digits only, since it is part of the URL.
+  password: ""
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+  resources: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# The /mcp endpoint answers only requests for host names it knows: the loopback names and the Service's names. Add the
+# names of anything else clients reach it by.
+mcp:
+  extraAllowedHosts: []
+
+# The server's log filter (RUST_LOG).
+logLevel: info
+# Further environment variables of the server.
+env: []
+
+# Your workers: the programs with your workflows in them. Runs wait until a worker registers their workflow. Each entry
+# becomes a Deployment with DATABASE_URL set. See README.md for what the program must do.
+workers: []
+#  - name: orders
+#    image: ghcr.io/you/orders-worker:1.0.0
+#    replicas: 2
+#    command: []
+#    args: []
+#    env: []
+#    resources: {}
+#    terminationGracePeriodSeconds: 30
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]

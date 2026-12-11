@@ -28,7 +28,7 @@ The package is `jackdaw-wf` on crates.io, and the library is imported as `jackda
 ## A workflow in a minute
 
 A workflow's input is its configuration: one struct that says everything a run needs. `#[derive(Config)]` turns it into
-command line flags, and the same fields can be read from environment variables and files.
+command line flags, and the same fields can be read from environment variables and files. It also derives `JsonSchema`, which every workflow input, and every signal and update argument, must implement, so that a bad value is rejected with the field's name.
 
 ```rust,no_run
 use jackdaw::prelude::*;
@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 // The workflow's input describes everything a run needs. `Config` turns it into command line flags; the same
 // fields can come from `ORDER_`-prefixed environment variables or from `--config order.toml`.
-#[derive(Serialize, Deserialize, Config)]
+#[derive(Serialize, Deserialize, Config, JsonSchema)]
 struct Order {
     /// The order to ship
     id: String,
@@ -115,6 +115,9 @@ The [`examples`](https://github.com/arminhammer/jackdaw/tree/main/jackdaw/exampl
 | `docker` | | `ctx.run_container` and YAML `run: container`. |
 | `openapi` | | YAML `call: openapi`. |
 | `http-listener`, `grpc-listener` | | `api::Listener`: the engine serves an OpenAPI document's operations or a gRPC service, each request starting a workflow. Also YAML `listen` tasks on HTTP and gRPC. |
+| `server` | | `server`: the `Control` trait (start, inspect, list, signal and cancel runs by name and id; `Engine` implements it) and a JSON API over it as an axum `Router`. |
+| `mcp-server` | | `server::mcp`: the control plane as an MCP server, with tools to submit, inspect, list, signal and cancel runs, over Streamable HTTP (`/mcp` on `server::router`) or stdio. Includes `server`. |
+| `ui` | | `server::ui`: the server's web UI, to merge with `server::router`. Embedded from `ui-dist/`, which `web/` builds. Includes `server`. |
 | `config` | | `config::Layers` and `#[derive(Config)]`: a workflow's input from defaults, files (toml, json, yaml), environment variables and flags. |
 | `terminal` | | `runner::Terminal`: progress bars for a run in a terminal. |
 | `cli` | | `runner::Program` and `RunnerArgs`: a workflow as a program with flags (includes `config` and `terminal`). |

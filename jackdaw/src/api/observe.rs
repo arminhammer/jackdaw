@@ -167,6 +167,7 @@ pub(crate) fn error_type(error: &Error) -> &str {
         Error::NonDeterminism(_) => "non_determinism",
         Error::Persistence(_) => "persistence",
         Error::Cache(_) => "cache",
+        Error::NotFound(_) => "not_found",
         Error::Engine(_) => "engine",
         Error::Rejected(_) => "rejected",
     }
@@ -1231,6 +1232,66 @@ impl crate::PersistenceProvider for TracedStore {
             self.inner.release_lease(instance_id, owner),
         )
         .await
+    }
+
+    async fn offer(&self, instance_id: &str, workflow: &str) -> crate::persistence::Result<()> {
+        self.timed("offer", self.inner.offer(instance_id, workflow))
+            .await
+    }
+
+    async fn yield_lease(&self, instance_id: &str, owner: &str) -> crate::persistence::Result<()> {
+        self.timed("yield_lease", self.inner.yield_lease(instance_id, owner))
+            .await
+    }
+
+    async fn list_claimable(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        workflows: &[String],
+        limit: usize,
+    ) -> crate::persistence::Result<Option<Vec<String>>> {
+        self.timed(
+            "list_claimable",
+            self.inner.list_claimable(now, workflows, limit),
+        )
+        .await
+    }
+
+    async fn record_change(
+        &self,
+        instance_id: &str,
+        run: &crate::persistence::IndexedRun,
+    ) -> crate::persistence::Result<()> {
+        self.timed("record_change", self.inner.record_change(instance_id, run))
+            .await
+    }
+
+    async fn query_runs(
+        &self,
+        query: &crate::persistence::RunQuery,
+    ) -> crate::persistence::Result<Option<Vec<crate::persistence::RunKey>>> {
+        self.timed("query_runs", self.inner.query_runs(query)).await
+    }
+
+    async fn count_runs(
+        &self,
+        query: &crate::persistence::RunQuery,
+    ) -> crate::persistence::Result<Option<Vec<crate::persistence::IndexedCount>>> {
+        self.timed("count_runs", self.inner.count_runs(query)).await
+    }
+
+    async fn list_changes(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> crate::persistence::Result<Option<Vec<crate::persistence::Change>>> {
+        self.timed("list_changes", self.inner.list_changes(since, limit))
+            .await
+    }
+
+    async fn current_revision(&self) -> crate::persistence::Result<Option<u64>> {
+        self.timed("current_revision", self.inner.current_revision())
+            .await
     }
 
     async fn post_message(

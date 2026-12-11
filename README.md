@@ -50,14 +50,14 @@ cargo add tokio --features macros,rt-multi-thread
 ```
 
 A workflow's input is its configuration: one struct that says everything a run needs. `#[derive(Config)]` turns it into
-command line flags, and the same fields can be read from environment variables and files.
+command line flags, and the same fields can be read from environment variables and files. It also derives `JsonSchema`, which every workflow input, and every signal and update argument, must implement, so that a bad value is rejected with the field's name.
 
 ```rust
 use jackdaw::prelude::*;
 use jackdaw::runner::Program;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Config)]
+#[derive(Serialize, Deserialize, Config, JsonSchema)]
 struct Hello {
     /// Who to greet
     #[serde(default = "world")]

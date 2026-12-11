@@ -8,7 +8,7 @@
 //! use jackdaw::prelude::*;
 //! use serde::{Deserialize, Serialize};
 //!
-//! #[derive(Serialize, Deserialize, Config)]
+//! #[derive(Serialize, Deserialize, Config, JsonSchema)]
 //! struct Backup {
 //!     /// Where to read from
 //!     source: String,
@@ -28,7 +28,7 @@
 //!     limits: Limits,
 //! }
 //!
-//! #[derive(Default, Serialize, Deserialize)]
+//! #[derive(Default, Serialize, Deserialize, JsonSchema)]
 //! struct Limits {
 //!     retries: u8,
 //! }
@@ -93,7 +93,7 @@
 //! ```no_run
 //! # use jackdaw::prelude::*;
 //! # use jackdaw::runner::Program;
-//! # #[derive(serde::Serialize, serde::Deserialize, Config)] struct Backup { source: String }
+//! # #[derive(serde::Serialize, serde::Deserialize, Config, JsonSchema)] struct Backup { source: String }
 //! # #[workflow(namespace = "docs", name = "backup", version = "1")] struct BackupWorkflow;
 //! # #[workflow_methods] impl BackupWorkflow { #[run] async fn run(_: &mut WorkflowContext<Self>, b: Backup) -> WorkflowResult<String> { Ok(b.source) } }
 //! #[tokio::main]

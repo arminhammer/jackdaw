@@ -20,6 +20,7 @@
 use super::catalog::CatalogDef;
 use super::clock::{Clock, SharedClock, SystemClock};
 use super::codec::PayloadCodec;
+use super::deletion::{Deletion, RunMetadata};
 use super::error::{Divergence, Error};
 use super::event::{Event, EventStream};
 #[cfg(feature = "yaml")]
@@ -40,7 +41,8 @@ use crate::cache::CacheProvider;
 use crate::durableengine::DurableEngine;
 #[cfg(feature = "yaml")]
 use crate::executor::Executor;
-use crate::persistence::PersistenceProvider;
+use crate::persistence::Change;
+use crate::persistence::{PersistenceProvider, RunKey, RunOrder, RunQuery};
 use crate::providers::cache::mem::InMemoryCache;
 use crate::providers::persistence::InMemoryPersistence;
 use chrono::{DateTime, Utc};
@@ -56,10 +58,21 @@ use std::panic::Location;
 use std::sync::Arc;
 use tracing::Instrument;
 
+fn no_change_feed() -> Error {
+    Error::invalid("this store keeps no change feed, so runs cannot be watched")
+}
+
+/// How often `serve` reads every stored instance, whatever the store can query.
+const FULL_SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+/// The most instances `serve` claims from one query.
+const CLAIM_BATCH: usize = 100;
+
 /// Where an instance is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Status {
+    /// Requested with [`Engine::submit`] and not started: no engine has claimed it yet.
+    Pending,
     /// Still executing, or waiting on a timer, signal or event.
     Running,
     /// Finished with a result.
@@ -70,9 +83,36 @@ pub enum Status {
     Cancelled,
 }
 
+impl Status {
+    /// `pending`, `running`, `completed`, `faulted` or `cancelled`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Faulted => "faulted",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        [
+            Self::Pending,
+            Self::Running,
+            Self::Completed,
+            Self::Faulted,
+            Self::Cancelled,
+        ]
+        .into_iter()
+        .find(|status| status.name() == name)
+    }
+}
+
 impl From<JournalStatus> for Status {
     fn from(status: JournalStatus) -> Self {
         match status {
+            JournalStatus::Pending => Self::Pending,
             JournalStatus::Running => Self::Running,
             JournalStatus::Completed => Self::Completed,
             JournalStatus::Faulted => Self::Faulted,
@@ -686,7 +726,7 @@ impl Engine {
     /// `Error::Invalid` if the instance belongs to a different workflow or version than `W`.
     pub async fn resume<W: WorkflowDef>(&self, id: &str) -> Result<ExecutionHandle<W::Out>, Error> {
         let journal = self.shared.load_journal(id).await?.ok_or_else(|| {
-            Error::Engine(format!(
+            Error::NotFound(format!(
                 "workflow instance `{id}` was not found in the store"
             ))
         })?;
@@ -864,11 +904,10 @@ impl Engine {
     /// # Errors
     /// If there is no such instance, or it belongs to a different workflow than `W`.
     pub async fn handle<W: WorkflowDef>(&self, id: &str) -> Result<ExecutionHandle<W::Out>, Error> {
-        let journal = self
-            .shared
-            .load_journal(id)
-            .await?
-            .ok_or_else(|| Error::Engine(format!("workflow instance `{id}` was not found")))?;
+        let journal =
+            self.shared.load_journal(id).await?.ok_or_else(|| {
+                Error::NotFound(format!("workflow instance `{id}` was not found"))
+            })?;
         let wanted = WorkflowId::of::<W>();
         if journal.workflow != wanted {
             return Err(Error::invalid(format!(
@@ -903,15 +942,232 @@ impl Engine {
         result
     }
 
+    /// Starts the instance `id` if it is pending or running, this engine runs its workflow, and it wins the lease. An
+    /// instance whose workflow is not registered here is left for an engine that registers it, and a failure to start
+    /// one is logged, so that it does not hold up the others.
+    async fn claim(&self, id: String, recovery: &mut Recovery) {
+        let started = async {
+            if self.shared.instance(&id).is_some() {
+                return Ok(None);
+            }
+            let journal = self.shared.load_journal(&id).await?;
+            let Some(workflow) = journal.as_ref().map(|journal| journal.workflow.clone()) else {
+                return Ok(None);
+            };
+            let Ok(entry) = self.shared.find_workflow(&workflow) else {
+                return Ok(None);
+            };
+            if self.shared.take_lease(&id).await?.is_some() {
+                // Another engine claimed it first.
+                return Ok(None);
+            }
+            // Read again under the lease: another engine may have run it to its end since it was listed.
+            let Some(journal) = self.shared.load_journal(&id).await? else {
+                self.shared.release_lease(&id).await;
+                return Ok(None);
+            };
+            if !journal.status.is_active() || journal.parent.is_some() {
+                // Ended: nothing is left to offer. The engine that ran it may have stopped before it recorded the end.
+                let done = journal.parent.is_some()
+                    || (self
+                        .shared
+                        .record_change(&id, &self.shared.indexed_run(&journal))
+                        .await
+                        && self.shared.finish_deletion(&id, journal.created_at).await);
+                if done {
+                    self.shared.release_lease(&id).await;
+                }
+                return Ok(None);
+            }
+            let resumed = journal.status == JournalStatus::Running;
+            let input = journal.input.clone();
+            let launched = self
+                .shared
+                .launch_in(
+                    id.clone(),
+                    entry,
+                    input,
+                    journal,
+                    super::observe::Parent::Detached,
+                )
+                .await;
+            if launched.is_err() {
+                self.shared.yield_lease(&id).await;
+            }
+            launched.map(|_| Some(resumed))
+        }
+        .await;
+        match started {
+            Ok(Some(true)) => recovery.resumed.push(id),
+            Ok(Some(false)) => recovery.started.push(id),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(instance.id = %id, %error, "an instance could not be started");
+            }
+        }
+    }
+
+    /// Records a request to run `workflow`, and returns without running it. Whichever engine on the same store
+    /// registers the workflow claims the instance and runs it (see [`serve`](Self::serve) and
+    /// [`recover`](Self::recover)). This engine need not register the workflow: a control plane submits work for the
+    /// workers.
+    ///
+    /// `id` names the instance. Submitting an id that exists for the same workflow records nothing and reports
+    /// `created: false`, so a request can be repeated safely; an id that belongs to another workflow is an error. Without
+    /// an id, one is generated. The input is stored as given: nothing checks it against the workflow's schema here.
+    ///
+    /// # Errors
+    /// If the engine is shutting down, the input cannot be serialized, the id belongs to another workflow, or the store
+    /// cannot be written.
+    pub async fn submit(
+        &self,
+        workflow: &WorkflowId,
+        id: Option<&str>,
+        input: impl Serialize,
+    ) -> Result<Submitted, Error> {
+        self.submit_with_metadata(workflow, id, input, RunMetadata::default())
+            .await
+    }
+
+    /// [`submit`](Self::submit) with labels and annotations on the run. A repeated request leaves the first ones.
+    ///
+    /// # Errors
+    /// As [`submit`](Self::submit).
+    pub async fn submit_with_metadata(
+        &self,
+        workflow: &WorkflowId,
+        id: Option<&str>,
+        input: impl Serialize,
+        metadata: RunMetadata,
+    ) -> Result<Submitted, Error> {
+        self.shared.check_accepting()?;
+        let input = serde_json::to_value(input)
+            .map_err(|e| Error::invalid(format!("the input could not be serialized: {e}")))?;
+        let id = id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
+        let created = self
+            .shared
+            .submit(workflow.clone(), &id, input, metadata)
+            .await?;
+        Ok(Submitted { id, created })
+    }
+
+    /// The newest revision of the store's change feed: pass it to [`changes`](Self::changes) to hear of what happens
+    /// next. Read it **before** listing instances, so that nothing falls between the two.
+    ///
+    /// # Errors
+    /// If the store keeps no change feed (redb, or your own without one) or cannot be read.
+    pub async fn revision(&self) -> Result<u64, Error> {
+        self.shared
+            .persistence
+            .current_revision()
+            .await?
+            .ok_or_else(no_change_feed)
+    }
+
+    /// Up to `limit` instances that appeared, changed status or were purged after revision `since`, in revision order.
+    /// Each appears once, with its latest change: a watcher learns where every instance ended up, not every step on the
+    /// way. Child workflows are not in the feed.
+    ///
+    /// # Errors
+    /// As [`revision`](Self::revision).
+    pub async fn changes(&self, since: u64, limit: usize) -> Result<Vec<Change>, Error> {
+        self.shared
+            .persistence
+            .list_changes(since, limit)
+            .await?
+            .ok_or_else(no_change_feed)
+    }
+
+    /// Runs this engine as a worker: until [`shutdown`](Self::shutdown), it keeps claiming the instances other engines
+    /// [`submit`](Self::submit)ted for the workflows it registers, and takes over instances whose engine stopped or
+    /// lost its lease. It looks every [`poll_interval`](EngineBuilder::poll_interval).
+    ///
+    /// Start it once, after the engine is built, in its own task (`tokio::spawn(engine.clone().serve())`). It is
+    /// [`recover`](Self::recover) in a loop, with a cheaper look between full ones. It needs a
+    /// [`lease`](EngineBuilder::lease) on the engine.
+    ///
+    /// The first look, and one every five minutes after it, reads the header of every stored instance (it also finds
+    /// instances nobody offered, such as YAML workflows). The looks in between ask the store only for instances that
+    /// are on offer for this engine's workflows and have no live lease, so their cost does not grow with the store.
+    /// A store that cannot answer that query (redb, or your own that does not implement
+    /// [`list_claimable`](crate::persistence::PersistenceProvider::list_claimable)) gets the full read every time.
+    ///
+    /// # Errors
+    /// If the engine has no [`lease`](EngineBuilder::lease). A look that fails is logged and repeated at the next
+    /// interval.
+    pub async fn serve(&self) -> Result<(), Error> {
+        let Some(leasing) = self.shared.leasing.as_ref() else {
+            return Err(Error::invalid(
+                "serve needs a lease: set `EngineBuilder::lease` so that workers do not start the same instance",
+            ));
+        };
+        let poll = leasing.poll;
+        let workflows: Vec<String> = self.shared.registry.workflows.keys().cloned().collect();
+        let mut next_scan = self.shared.clock.now();
+        let mut next_heartbeat = next_scan;
+        loop {
+            if self
+                .shared
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+            let now = self.shared.clock.now();
+            if now >= next_heartbeat {
+                next_heartbeat = super::clock::after(now, super::registry::HEARTBEAT);
+                if let Err(error) = self.shared.register_worker(&leasing.owner).await {
+                    tracing::warn!(%error, "the worker could not be registered; trying again");
+                }
+            }
+            let result = if now >= next_scan {
+                next_scan = super::clock::after(now, FULL_SCAN_EVERY);
+                self.recover_in_span().await.map(|_| ())
+            } else {
+                self.claim_offered(&workflows).await
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "looking for instances to run failed; trying again");
+            }
+            tokio::time::sleep(poll).await;
+        }
+    }
+
+    /// Claims what the store offers for `workflows`: a query for the instances whose lease is free, not a read of every
+    /// instance. A store that cannot answer it gets the full scan.
+    async fn claim_offered(&self, workflows: &[String]) -> Result<(), Error> {
+        let now = self.shared.clock.now();
+        let Some(ids) = self
+            .shared
+            .persistence
+            .list_claimable(now, workflows, CLAIM_BATCH)
+            .await?
+        else {
+            return self.recover_in_span().await.map(|_| ());
+        };
+        let mut recovery = Recovery::default();
+        for id in ids {
+            self.claim(id, &mut recovery).await;
+        }
+        Ok(())
+    }
+
     async fn recover_in_span(&self) -> Result<Recovery, Error> {
         let mut recovery = Recovery::default();
         for summary in self.shared.summaries().await? {
             let journal = summary.journal;
-            if journal.status != JournalStatus::Running
-                || journal.parent.is_some()
-                || self.shared.instance(&summary.id).is_some()
-            {
+            if journal.parent.is_some() || self.shared.instance(&summary.id).is_some() {
                 continue;
+            }
+            match journal.status {
+                JournalStatus::Pending => {
+                    self.claim(summary.id, &mut recovery).await;
+                    continue;
+                }
+                JournalStatus::Running => {}
+                JournalStatus::Completed | JournalStatus::Faulted | JournalStatus::Cancelled => {
+                    continue;
+                }
             }
             if self.shared.take_lease(&summary.id).await?.is_some() {
                 // Another engine holds the instance's lease: it is running there.
@@ -1149,29 +1405,150 @@ impl Engine {
                 started_at: Some(started_at),
                 updated_at: events.iter().map(WorkflowEvent::timestamp).max(),
                 parent: None,
+                input: None,
+                metadata: RunMetadata::default(),
+                deletion_requested_at: None,
             },
             key,
             input,
         }))
     }
 
-    /// The instances in the store that match `filter`, oldest first.
+    /// The instances in the store that match `filter`, oldest first. This reads every instance; to show them a part
+    /// at a time, use [`page`](Self::page).
     ///
     /// # Errors
     /// If the store cannot be read.
     pub async fn list(&self, filter: &ListFilter) -> Result<Vec<InstanceInfo>, Error> {
+        let mut found = self.scan(filter).await?;
+        found.sort_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)));
+        Ok(found
+            .into_iter()
+            .skip(filter.offset)
+            .take(filter.limit.unwrap_or(usize::MAX))
+            .collect())
+    }
+
+    /// Up to [`limit`](ListFilter::limit) of the instances that match `filter`, in its [`order`](ListFilter::order),
+    /// from after [`after`](ListFilter::after). [`offset`](ListFilter::offset) does not apply.
+    ///
+    /// A store with a run index (all built-in stores but Redb) reads only the page. The other stores, and a filter
+    /// that includes child instances, read every instance. A page can be shorter than the limit and still have a
+    /// [`next`](Page::next).
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for a cursor this engine did not make; otherwise if the store cannot be read.
+    pub async fn page(&self, filter: &ListFilter) -> Result<Page, Error> {
+        let mut query = filter.query()?;
+        // One more than asked for, to know whether there is a next page.
+        query.limit = filter.limit.map(|limit| limit.saturating_add(1));
+        let indexed = if filter.include_children {
+            None
+        } else {
+            self.shared.persistence.query_runs(&query).await?
+        };
+        let Some(mut keys) = indexed else {
+            return self.page_by_scan(filter, &query).await;
+        };
+        let next = next_cursor(&mut keys, filter.limit);
+        let mut items = Vec::with_capacity(keys.len());
+        for key in keys {
+            // The index can lag behind the run by a moment, so the filter is applied to the run itself too.
+            if let Some(info) = self.info(&key.instance_id).await?
+                && filter.matches(&info)
+            {
+                items.push(info);
+            }
+        }
+        Ok(Page { items, next })
+    }
+
+    /// How many instances match `filter`, by workflow version and status. `order`, `after`, `offset` and `limit` do not
+    /// apply.
+    ///
+    /// # Errors
+    /// If the store cannot be read.
+    pub async fn count(&self, filter: &ListFilter) -> Result<Vec<RunCount>, Error> {
+        let mut query = filter.query()?;
+        query.after = None;
+        let indexed = if filter.include_children {
+            None
+        } else {
+            self.shared.persistence.count_runs(&query).await?
+        };
+        if let Some(counts) = indexed {
+            return Ok(counts
+                .into_iter()
+                .filter_map(|count| {
+                    Some(RunCount {
+                        status: Status::named(&count.status)?,
+                        workflow: WorkflowId::new(count.namespace, count.name, count.version),
+                        count: count.count,
+                    })
+                })
+                .collect());
+        }
+        let mut counts: std::collections::BTreeMap<(String, &str), RunCount> =
+            std::collections::BTreeMap::new();
+        for info in self.scan(filter).await? {
+            counts
+                .entry((info.workflow.key(), info.status.name()))
+                .or_insert_with(|| RunCount {
+                    workflow: info.workflow.clone(),
+                    status: info.status,
+                    count: 0,
+                })
+                .count += 1;
+        }
+        Ok(counts.into_values().collect())
+    }
+
+    async fn page_by_scan(&self, filter: &ListFilter, query: &RunQuery) -> Result<Page, Error> {
+        let mut found: Vec<(RunKey, InstanceInfo)> = self
+            .scan(filter)
+            .await?
+            .into_iter()
+            .map(|info| {
+                let key = RunKey {
+                    instance_id: info.id.clone(),
+                    started_at: info.started_at.unwrap_or_default(),
+                };
+                (key, info)
+            })
+            .filter(|(key, _)| {
+                query
+                    .after
+                    .as_ref()
+                    .is_none_or(|after| query.compare(key, after).is_gt())
+            })
+            .collect();
+        found.sort_by(|a, b| query.compare(&a.0, &b.0));
+        found.truncate(query.limit.unwrap_or(usize::MAX));
+        let mut keys: Vec<RunKey> = found.iter().map(|(key, _)| key.clone()).collect();
+        let next = next_cursor(&mut keys, filter.limit);
+        let items = found
+            .into_iter()
+            .take(keys.len())
+            .map(|(_, info)| info)
+            .collect();
+        Ok(Page { items, next })
+    }
+
+    /// Every instance that matches `filter`, in no particular order.
+    async fn scan(&self, filter: &ListFilter) -> Result<Vec<InstanceInfo>, Error> {
+        let deletions = self.shared.deletion_requests().await?;
+        // Only the YAML runs are added after the fact.
+        #[cfg_attr(not(feature = "yaml"), allow(unused_mut))]
         let mut found: Vec<InstanceInfo> = self
             .shared
             .summaries()
             .await?
             .into_iter()
-            .map(|summary| InstanceInfo {
-                status: summary.journal.status.into(),
-                started_at: summary.journal.created_at,
-                updated_at: summary.journal.updated_at,
-                parent: summary.journal.parent.clone(),
-                workflow: summary.journal.workflow,
-                id: summary.id,
+            .map(|summary| {
+                let deletion = deletions
+                    .get(&summary.id)
+                    .and_then(|request| request.applies_to(summary.journal.created_at));
+                native_info(summary.id, summary.journal, deletion)
             })
             .filter(|info| filter.matches(info))
             .collect();
@@ -1183,12 +1560,23 @@ impl Engine {
                 found.push(record.info);
             }
         }
-        found.sort_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)));
-        Ok(found
-            .into_iter()
-            .skip(filter.offset)
-            .take(filter.limit.unwrap_or(usize::MAX))
-            .collect())
+        Ok(found)
+    }
+
+    /// One instance as it is listed; `None` if there is none with this id.
+    async fn info(&self, id: &str) -> Result<Option<InstanceInfo>, Error> {
+        if let Some(journal) = self.shared.load_header(id).await? {
+            let deletion = self
+                .shared
+                .deletion_requested(id, journal.created_at)
+                .await?;
+            return Ok(Some(native_info(id.to_string(), journal, deletion)));
+        }
+        #[cfg(feature = "yaml")]
+        if let Some(record) = self.yaml_record(id).await? {
+            return Ok(Some(record.info));
+        }
+        Ok(None)
     }
 
     /// What the engine knows about one instance: its status, its run, how far it got, and what it is waiting for.
@@ -1226,14 +1614,24 @@ impl Engine {
                     updated_at: record.info.updated_at,
                     parent: None,
                     input: None,
+                    submitted_input: None,
+                    metadata: RunMetadata::default(),
+                    deletion_requested_at: None,
                 });
             }
-            return Err(Error::Engine(format!(
+            return Err(Error::NotFound(format!(
                 "workflow instance `{id}` was not found"
             )));
         };
+        let deletion_requested_at = self
+            .shared
+            .deletion_requested(id, journal.created_at)
+            .await?;
         Ok(InstanceDetails {
             id: id.to_string(),
+            deletion_requested_at,
+            metadata: journal.meta,
+            submitted_input: Some(journal.first_input.unwrap_or_else(|| journal.input.clone())),
             status: journal.status.into(),
             run: journal.run.max(1),
             steps: journal.steps.len(),
@@ -1291,6 +1689,79 @@ impl Engine {
         super::schedule::update_state(self, name, |state| state.removed = true).await
     }
 
+    /// Deletes an instance whatever its state. One that has ended, or that no engine has started, is removed at once.
+    /// One that is running is cancelled first, and removed when it has ended: until then
+    /// [`describe`](Self::describe) says when deletion was asked for. Asking again is safe.
+    ///
+    /// Unlike [`purge`](Self::purge), which only removes what has ended.
+    ///
+    /// # Errors
+    /// `Error::NotFound` if there is no such instance, `Error::Invalid` for a YAML instance that is still running, or a
+    /// store failure.
+    pub async fn delete(&self, id: &str) -> Result<Deletion, Error> {
+        let Some(journal) = self.shared.load_journal(id).await? else {
+            // A YAML instance, or nothing: `purge` knows which.
+            self.purge(id).await?;
+            return Ok(Deletion::Deleted);
+        };
+        if !journal.status.is_active() && self.shared.instance(id).is_none() {
+            self.shared.remove_run(id).await?;
+            return Ok(Deletion::Deleted);
+        }
+        if journal.status == JournalStatus::Pending && self.delete_unstarted(id).await? {
+            return Ok(Deletion::Deleted);
+        }
+        self.shared
+            .save_deletion_request(id, journal.created_at)
+            .await?;
+        self.shared
+            .record_change(id, &self.shared.indexed_run(&journal))
+            .await;
+        let cancelled = self.cancel_instance(id).await;
+        // Read again: it may have ended before the request was there for its engine to see.
+        match self.shared.load_journal(id).await? {
+            None => Ok(Deletion::Deleted),
+            // Ended, and no longer in this engine, which would otherwise remove it itself.
+            Some(journal) if !journal.status.is_active() && self.shared.instance(id).is_none() => {
+                self.shared.remove_run(id).await?;
+                Ok(Deletion::Deleted)
+            }
+            Some(journal) if journal.status.is_active() => cancelled.map(|()| Deletion::Pending),
+            Some(_) => Ok(Deletion::Pending),
+        }
+    }
+
+    /// Removes a pending instance if no engine is claiming it: it never ran, so there is nothing to cancel. Returns
+    /// whether it did.
+    async fn delete_unstarted(&self, id: &str) -> Result<bool, Error> {
+        let persistence = &self.shared.persistence;
+        let owner = format!("__jackdaw_delete__{}", uuid::Uuid::new_v4());
+        if persistence.supports_leases() {
+            let now = self.shared.clock.now();
+            let until = super::clock::after(now, std::time::Duration::from_secs(30));
+            if persistence
+                .acquire_lease(id, &owner, now, until)
+                .await?
+                .owner
+                != owner
+            {
+                return Ok(false);
+            }
+        }
+        let still_pending = self
+            .shared
+            .load_journal(id)
+            .await?
+            .is_some_and(|journal| journal.status == JournalStatus::Pending);
+        if still_pending {
+            self.shared.remove_run(id).await?;
+        } else if persistence.supports_leases() {
+            // Not ours to remove: leave it on offer.
+            persistence.yield_lease(id, &owner).await?;
+        }
+        Ok(still_pending)
+    }
+
     /// Removes a finished instance (its journal, history and checkpoint) from the store.
     ///
     /// # Errors
@@ -1307,17 +1778,16 @@ impl Engine {
                 self.shared.persistence.delete_instance(id).await?;
                 return Ok(());
             }
-            return Err(Error::Engine(format!(
+            return Err(Error::NotFound(format!(
                 "workflow instance `{id}` was not found"
             )));
         };
-        if journal.status == JournalStatus::Running || self.shared.instance(id).is_some() {
+        if journal.status.is_active() || self.shared.instance(id).is_some() {
             return Err(Error::invalid(format!(
                 "instance `{id}` is still running; cancel it or let it finish before purging it"
             )));
         }
-        self.shared.persistence.delete_instance(id).await?;
-        Ok(())
+        self.shared.remove_run(id).await
     }
 
     /// Purges every finished instance (Rust or YAML) whose last change is older than the engine's
@@ -1339,7 +1809,7 @@ impl Engine {
             let old_enough = journal
                 .updated_at
                 .is_some_and(|at| super::clock::after(at, retention) <= now);
-            if journal.status != JournalStatus::Running && old_enough {
+            if !journal.status.is_active() && old_enough {
                 self.shared.persistence.delete_instance(&summary.id).await?;
                 purged.push(summary.id);
             }
@@ -1407,7 +1877,14 @@ impl Engine {
             }
         }
         // Task steps count as in flight until their result is recorded, so nothing finished is lost here.
-        self.shared.abandon_all();
+        let held = self.shared.abandon_all();
+        if let Some(leasing) = &self.shared.leasing {
+            self.shared.deregister_worker(&leasing.owner).await;
+        }
+        // Give the instances up, so that another engine takes them over now, not when their leases run out.
+        for id in held {
+            self.shared.yield_lease(&id).await;
+        }
     }
 
     /// The address listener `name` is serving on: with port `0`, the port the OS assigned. `None` if there is no such
@@ -1442,6 +1919,83 @@ impl Engine {
     /// Cancels an instance running in this engine, and its child workflows.
     pub fn cancel(&self, id: &str) {
         self.shared.cancel(id);
+    }
+
+    /// The workers on this engine's store that renewed their record recently, and the workflows each registers. A
+    /// worker is an engine running [`serve`](Self::serve).
+    ///
+    /// # Errors
+    /// If the store cannot be read.
+    pub async fn workers(&self) -> Result<Vec<super::WorkerInfo>, Error> {
+        self.shared.live_workers().await
+    }
+
+    /// The workflows some live worker registers, with their input and signal schemas and how many workers register
+    /// each, ordered by identity.
+    ///
+    /// # Errors
+    /// If the store cannot be read.
+    pub async fn workflow_catalog(&self) -> Result<Vec<super::WorkflowCatalogEntry>, Error> {
+        Ok(super::registry::catalog(&self.shared.live_workers().await?))
+    }
+
+    /// Delivers a signal to instance `id` by name, with a JSON argument, without the workflow's Rust type: for a
+    /// control plane or a client that only knows ids and names. A pending or running instance that another engine
+    /// runs (or will run) gets the signal through the store, which must support leases.
+    ///
+    /// The argument is not checked here: the engine that runs the instance rejects one that does not match the signal.
+    ///
+    /// # Errors
+    /// `Error::NotFound` if there is no such instance, `Error::Invalid` if it has ended, or a store failure.
+    pub async fn signal_instance(
+        &self,
+        id: &str,
+        name: &str,
+        argument: Value,
+    ) -> Result<(), Error> {
+        if let Some(core) = self.shared.instance(id) {
+            return core.deliver_signal(name, argument).await;
+        }
+        self.post_to_instance(
+            id,
+            super::runtime::Message::Signal {
+                name: name.to_string(),
+                argument,
+            },
+        )
+        .await
+    }
+
+    /// Cancels instance `id` without the workflow's Rust type. Like [`signal_instance`](Self::signal_instance): an
+    /// instance another engine runs (or will run) is cancelled through the store.
+    ///
+    /// # Errors
+    /// `Error::NotFound` if there is no such instance, `Error::Invalid` if it has ended, or a store failure.
+    pub async fn cancel_instance(&self, id: &str) -> Result<(), Error> {
+        if self.shared.instance(id).is_some() {
+            self.shared.cancel(id);
+            return Ok(());
+        }
+        self.post_to_instance(id, super::runtime::Message::Cancel)
+            .await
+    }
+
+    async fn post_to_instance(
+        &self,
+        id: &str,
+        message: super::runtime::Message,
+    ) -> Result<(), Error> {
+        match self.status(id).await? {
+            Status::Pending | Status::Running => {}
+            ended @ (Status::Completed | Status::Faulted | Status::Cancelled) => {
+                return Err(Error::invalid(format!(
+                    "workflow instance `{id}` is not running (it is {ended:?})"
+                )));
+            }
+        }
+        let message = serde_json::to_value(message)
+            .map_err(|e| Error::invalid(format!("the message could not be serialized: {e}")))?;
+        Ok(self.shared.persistence.post_message(id, message).await?)
     }
 
     /// Runs one task through the same retry, timeout and fault handling a workflow step gets.
@@ -1506,7 +2060,7 @@ impl Engine {
         if let Some(record) = self.yaml_record(id).await? {
             return Ok(record.info.status);
         }
-        Err(Error::Engine(format!(
+        Err(Error::NotFound(format!(
             "workflow instance `{id}` was not found"
         )))
     }
@@ -1750,12 +2304,24 @@ impl<Out: DeserializeOwned + Send + 'static> IntoFuture for ExecutionHandle<Out>
     }
 }
 
+/// What [`Engine::submit`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Submitted {
+    /// The instance id: the one given, or the one generated.
+    pub id: String,
+    /// Whether the request was recorded now. `false`: the instance already existed.
+    pub created: bool,
+}
+
 /// What [`Engine::recover`] did.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Recovery {
     /// Instances that were resumed.
     pub resumed: Vec<String>,
+    /// Instances that were requested with [`Engine::submit`] and that this engine claimed and started.
+    pub started: Vec<String>,
     /// Running instances this engine cannot resume, left untouched in the store.
     pub unrecoverable: Vec<Unrecoverable>,
 }
@@ -1788,6 +2354,12 @@ pub struct InstanceInfo {
     pub updated_at: Option<DateTime<Utc>>,
     /// The instance that runs it as a child workflow.
     pub parent: Option<String>,
+    /// The input it was first started with, for a Rust workflow.
+    pub input: Option<Value>,
+    /// The labels and annotations it was submitted with.
+    pub metadata: RunMetadata,
+    /// When [`Engine::delete`] was asked to remove it, while it is still being cancelled.
+    pub deletion_requested_at: Option<DateTime<Utc>>,
 }
 
 /// A YAML instance as the YAML engine's stored events describe it.
@@ -1811,6 +2383,10 @@ pub struct ListFilter {
     include_children: bool,
     offset: usize,
     limit: Option<usize>,
+    search: Option<String>,
+    id_prefix: Option<String>,
+    order: RunOrder,
+    after: Option<String>,
 }
 
 impl ListFilter {
@@ -1855,7 +2431,36 @@ impl ListFilter {
         self
     }
 
-    /// Skips the first `offset` matches (for paging).
+    /// Only instances whose id contains this text, in any case.
+    #[must_use]
+    pub fn search(mut self, text: impl Into<String>) -> Self {
+        self.search = Some(text.into());
+        self
+    }
+
+    /// Only instances whose id starts with this text.
+    #[must_use]
+    pub fn id_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.id_prefix = Some(prefix.into());
+        self
+    }
+
+    /// The order of [`Engine::page`]; oldest first unless set.
+    #[must_use]
+    pub fn order(mut self, order: RunOrder) -> Self {
+        self.order = order;
+        self
+    }
+
+    /// Continues an [`Engine::page`] from the [`next`](Page::next) of the page before, which must have had the same
+    /// order.
+    #[must_use]
+    pub fn after(mut self, cursor: impl Into<String>) -> Self {
+        self.after = Some(cursor.into());
+        self
+    }
+
+    /// Skips the first `offset` matches of [`Engine::list`].
     #[must_use]
     pub fn offset(mut self, offset: usize) -> Self {
         self.offset = offset;
@@ -1869,6 +2474,29 @@ impl ListFilter {
         self
     }
 
+    /// The filter as the store's run index understands it.
+    fn query(&self) -> Result<RunQuery, Error> {
+        let after = self
+            .after
+            .as_ref()
+            .map(|cursor| {
+                parse_cursor(cursor)
+                    .ok_or_else(|| Error::invalid(format!("`{cursor}` is not a cursor")))
+            })
+            .transpose()?;
+        Ok(RunQuery {
+            status: self.status.map(|status| status.name().to_string()),
+            workflow: self.workflow.clone(),
+            search: self.search.clone(),
+            id_prefix: self.id_prefix.clone(),
+            started_after: self.started_after,
+            started_before: self.started_before,
+            order: self.order,
+            after,
+            limit: self.limit,
+        })
+    }
+
     fn matches(&self, info: &InstanceInfo) -> bool {
         let workflow_matches = self.workflow.as_ref().is_none_or(|wanted| {
             let name = format!("{}/{}", info.workflow.namespace, info.workflow.name);
@@ -1878,11 +2506,76 @@ impl ListFilter {
             && self.status.is_none_or(|status| status == info.status)
             && workflow_matches
             && self
+                .search
+                .as_ref()
+                .is_none_or(|text| info.id.to_lowercase().contains(&text.to_lowercase()))
+            && self
+                .id_prefix
+                .as_ref()
+                .is_none_or(|prefix| info.id.starts_with(prefix.as_str()))
+            && self
                 .started_after
                 .is_none_or(|after| info.started_at.is_some_and(|at| at > after))
             && self
                 .started_before
                 .is_none_or(|before| info.started_at.is_some_and(|at| at < before))
+    }
+}
+
+/// Part of a list of instances (see [`Engine::page`]).
+#[derive(Debug, Clone)]
+pub struct Page {
+    /// The instances, in the filter's order.
+    pub items: Vec<InstanceInfo>,
+    /// Where the next page starts, for [`ListFilter::after`]; `None` after the last one.
+    pub next: Option<String>,
+}
+
+/// How many instances of one workflow version have one status (see [`Engine::count`]).
+#[derive(Debug, Clone)]
+pub struct RunCount {
+    /// The workflow version.
+    pub workflow: WorkflowId,
+    /// The status.
+    pub status: Status,
+    /// The number of instances.
+    pub count: u64,
+}
+
+/// Cuts `keys` (read with one more than `limit`) to the page, and returns the cursor of the next one.
+fn next_cursor(keys: &mut Vec<RunKey>, limit: Option<usize>) -> Option<String> {
+    let limit = limit?;
+    if keys.len() <= limit {
+        return None;
+    }
+    keys.truncate(limit);
+    keys.last()
+        .map(|key| format!("{}:{}", key.started_at.timestamp_micros(), key.instance_id))
+}
+
+fn parse_cursor(cursor: &str) -> Option<RunKey> {
+    let (time, id) = cursor.split_once(':')?;
+    Some(RunKey {
+        instance_id: id.to_string(),
+        started_at: DateTime::from_timestamp_micros(time.parse().ok()?)?,
+    })
+}
+
+fn native_info(
+    id: String,
+    journal: Journal,
+    deletion_requested_at: Option<DateTime<Utc>>,
+) -> InstanceInfo {
+    InstanceInfo {
+        id,
+        status: journal.status.into(),
+        started_at: journal.created_at,
+        updated_at: journal.updated_at,
+        parent: journal.parent,
+        deletion_requested_at,
+        metadata: journal.meta,
+        input: Some(journal.first_input.unwrap_or(journal.input)),
+        workflow: journal.workflow,
     }
 }
 
@@ -1951,6 +2644,12 @@ pub struct InstanceDetails {
     pub parent: Option<String>,
     /// The input it was started with, for a Rust workflow (a YAML workflow's input is not kept here).
     pub input: Option<Value>,
+    /// The input of its first run (`input` is that of the current one).
+    pub submitted_input: Option<Value>,
+    /// The labels and annotations it was submitted with.
+    pub metadata: RunMetadata,
+    /// When [`Engine::delete`] was asked to remove it, while it is still being cancelled.
+    pub deletion_requested_at: Option<DateTime<Utc>>,
 }
 
 /// A durable deadline of an instance: a sleep (`sleep:<step>`), a step timeout (`timeout:<step>`) or the workflow's

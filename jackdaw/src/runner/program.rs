@@ -14,7 +14,7 @@ use std::process::ExitCode;
 /// use jackdaw::prelude::*;
 /// use jackdaw::runner::Program;
 ///
-/// #[derive(serde::Serialize, serde::Deserialize, Config)]
+/// #[derive(serde::Serialize, serde::Deserialize, Config, JsonSchema)]
 /// struct Greet {
 ///     /// Who to greet
 ///     name: String,

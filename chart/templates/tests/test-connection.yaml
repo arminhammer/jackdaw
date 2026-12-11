@@ -1,0 +1,24 @@
+# `helm test`: the server answers through its Service, and reads its database.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "jackdaw.fullname" . }}-test
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: get
+      image: docker.io/library/busybox:1.37
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      command:
+        - wget
+        - -qO-
+        - http://{{ include "jackdaw.fullname" . }}:{{ .Values.service.port }}/v1/changes

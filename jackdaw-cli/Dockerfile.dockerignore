@@ -1,11 +1,14 @@
-# Allowlist: the image build only needs the workspace manifests and the three crates' sources.
+# Allowlist: the image build only needs the workspace manifests, the three crates' sources and
+# jackdaw's build script.
 # The build context is the repository root (see the header of jackdaw-cli/Dockerfile).
 *
 !Cargo.toml
 !Cargo.lock
 !jackdaw/Cargo.toml
+!jackdaw/build.rs
 !jackdaw/src
 !jackdaw-macros/Cargo.toml
 !jackdaw-macros/src
 !jackdaw-cli/Cargo.toml
 !jackdaw-cli/src
+!jackdaw-operator/Cargo.toml

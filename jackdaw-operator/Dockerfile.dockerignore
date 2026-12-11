@@ -1,0 +1,18 @@
+# Allowlist: the workspace manifests, the sources the server is built from, and the web UI.
+# The build context is the repository root (see the header of jackdaw-operator/Dockerfile).
+*
+!Cargo.toml
+!Cargo.lock
+!jackdaw/Cargo.toml
+!jackdaw/build.rs
+!jackdaw/src
+!jackdaw-macros/Cargo.toml
+!jackdaw-macros/src
+!jackdaw-cli/Cargo.toml
+!jackdaw-operator/Cargo.toml
+!jackdaw-operator/src
+!web
+web/node_modules
+web/.svelte-kit
+web/test-results
+web/playwright-report

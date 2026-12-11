@@ -12,6 +12,7 @@ use super::runtime::{Registry, register_workflow};
 use super::task::{BoxFuture, TaskDef, TaskTarget};
 #[cfg(feature = "yaml")]
 use crate::dsl::workflow::WorkflowDefinition;
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -20,6 +21,39 @@ use std::marker::PhantomData;
 use std::path::Path;
 #[cfg(feature = "yaml")]
 use std::sync::Arc;
+
+/// A value that crosses the boundary of a workflow: its input, and the arguments of its signals and updates.
+///
+/// Besides being readable with `serde`, it must have a JSON Schema, so that a control plane can reject a bad input or
+/// message by naming the field, before it reaches the workflow. Derive it, on the type and on every type inside it:
+///
+/// ```
+/// use jackdaw::prelude::*;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize, JsonSchema)]
+/// struct Order {
+///     id: u64,
+///     lines: Vec<Line>,
+/// }
+///
+/// #[derive(Serialize, Deserialize, JsonSchema)]
+/// struct Line {
+///     sku: String,
+///     quantity: u32,
+/// }
+/// ```
+///
+/// If the derive cannot see the `schemars` crate, point it at jackdaw's copy with
+/// `#[schemars(crate = "jackdaw::schemars")]`.
+pub trait Payload: DeserializeOwned + JsonSchema + Send + 'static {}
+
+impl<T: DeserializeOwned + JsonSchema + Send + 'static> Payload for T {}
+
+/// The JSON Schema of `T`, as a value.
+pub(crate) fn schema_of<T: JsonSchema>() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(serde_json::Value::Null)
+}
 
 /// `namespace`, `name` and `version`: the identity of a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,6 +67,21 @@ pub struct WorkflowId {
 }
 
 impl WorkflowId {
+    /// An identity from its parts, for code that does not contain the workflow, such as a control plane that
+    /// [`submit`](crate::api::Engine::submit)s work for workers.
+    #[must_use]
+    pub fn new(
+        namespace: impl Into<String>,
+        name: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+
     /// The identity declared by `#[workflow(..)]` on `W`.
     #[must_use]
     pub fn of<W: WorkflowMeta>() -> Self {
@@ -81,7 +130,7 @@ pub trait WorkflowMeta {
 /// Implemented by `#[workflow_methods]`.
 pub trait WorkflowDef: WorkflowMeta + Sized + Send + Sync + 'static {
     /// The `#[run]` method's input.
-    type In: Serialize + DeserializeOwned + Send + 'static;
+    type In: Serialize + Payload;
     /// The `#[run]` method's output.
     type Out: Serialize + DeserializeOwned + Send + 'static;
 
@@ -93,6 +142,12 @@ pub trait WorkflowDef: WorkflowMeta + Sized + Send + Sync + 'static {
         ctx: &'a mut WorkflowContext<Self>,
         input: Self::In,
     ) -> BoxFuture<'a, WorkflowResult<Self::Out>>;
+
+    /// The JSON Schema of the `#[run]` method's input.
+    #[must_use]
+    fn input_schema() -> serde_json::Value {
+        schema_of::<Self::In>()
+    }
 
     /// The `#[signal]` methods.
     fn signals() -> Vec<SignalHandler<Self>>;
@@ -209,18 +264,32 @@ type QueryFn<W> =
 /// A `#[signal]` method, with its argument type erased.
 pub struct SignalHandler<W> {
     pub(crate) name: &'static str,
+    pub(crate) schema: serde_json::Value,
     pub(crate) apply: SignalFn<W>,
 }
 
 impl<W> SignalHandler<W> {
+    /// The signal's name.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The JSON Schema of the signal's argument.
+    #[must_use]
+    pub fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+
     /// Wraps `handler`, decoding the signal's JSON payload into `A`.
     pub fn new<A, F>(name: &'static str, handler: F) -> Self
     where
-        A: DeserializeOwned + 'static,
+        A: Payload,
         F: Fn(&mut W, &mut SyncWorkflowContext<W>, A) + Send + Sync + 'static,
     {
         Self {
             name,
+            schema: schema_of::<A>(),
             apply: Box::new(move |state, ctx, value| {
                 let arg: A = serde_json::from_value(value)
                     .map_err(|e| format!("invalid signal argument: {e}"))?;
@@ -259,14 +328,27 @@ impl<W, A, R> Copy for UpdateRef<W, A, R> {}
 /// An `#[update]` method, with its argument and result types erased.
 pub struct UpdateHandler<W> {
     pub(crate) name: &'static str,
+    pub(crate) schema: serde_json::Value,
     pub(crate) apply: UpdateFn<W>,
 }
 
 impl<W> UpdateHandler<W> {
+    /// The update's name.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The JSON Schema of the update's argument.
+    #[must_use]
+    pub fn schema(&self) -> &serde_json::Value {
+        &self.schema
+    }
+
     /// Wraps `handler`, decoding the argument into `A` and encoding the result.
     pub fn new<A, R, F>(name: &'static str, handler: F) -> Self
     where
-        A: DeserializeOwned + 'static,
+        A: Payload,
         R: Serialize + 'static,
         F: Fn(&mut W, &mut SyncWorkflowContext<W>, A) -> Result<R, super::error::UpdateError>
             + Send
@@ -275,6 +357,7 @@ impl<W> UpdateHandler<W> {
     {
         Self {
             name,
+            schema: schema_of::<A>(),
             apply: Box::new(move |state, ctx, value| {
                 let arg: A = serde_json::from_value(value)
                     .map_err(|e| format!("invalid update argument: {e}"))?;

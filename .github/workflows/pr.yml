@@ -93,6 +93,93 @@ jobs:
       - name: Build for WASI and run under wasmtime
         run: just wasm
 
+  web:
+    name: Web UI
+    # Not ubuntu-latest: on 26.04, `playwright install --with-deps` cannot locate the font packages it asks apt for.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+      # The end-to-end tests run the UI in a browser against a server with a worker, built from this commit.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Build the UI and run the end-to-end tests
+        run: npm run test:e2e
+
+      - name: Keep the report of a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 5
+
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      # Each way of giving the database; with none the chart must refuse to render.
+      - name: Lint and render the chart
+        run: |
+          for database in database.url=postgres://u:p@h/d database.existingSecret=db postgresql.enabled=true; do
+            helm lint chart --strict --set "$database"
+            helm template test chart --set "$database" --set 'workers[0].name=w' --set 'workers[0].image=i' > /dev/null
+          done
+          ! helm template test chart 2> /dev/null
+
+  # Builds the images and installs the chart in a one-node Kubernetes cluster run as a testcontainer.
+  kind:
+    name: Helm chart in Kubernetes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: kind
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Install the chart and use it
+        run: cargo test -p jackdaw-operator --test kind -- --ignored --nocapture
+        timeout-minutes: 45
+
   docs:
     name: Documentation
     runs-on: ubuntu-latest
@@ -189,8 +276,22 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      # The `ui` feature embeds jackdaw/ui-dist, which is built here and not in git.
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Build the web UI
+        run: npm ci && npm run build
+        working-directory: web
+
+      - name: Check that the web UI is in the package
+        run: cargo package --list --allow-dirty -p jackdaw-wf | grep -x ui-dist/index.html
+
+      # `--allow-dirty`: cargo counts the built UI, which git ignores, as an uncommitted change.
       - name: Package and verify the published crates
-        run: cargo publish --dry-run --locked -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
+        run: cargo publish --dry-run --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
 
   build-docker-for-tests:
     name: Build Docker Image for Tests

@@ -22,5 +22,9 @@ mod nesting;
 mod quickstart;
 mod replay;
 mod rust_workflows;
+mod schemas;
+mod serve;
+#[cfg(feature = "server")]
+mod server;
 mod support;
 mod tasks;

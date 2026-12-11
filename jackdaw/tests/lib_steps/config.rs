@@ -8,7 +8,7 @@ use jackdaw::runner::{Program, ProgramError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-#[derive(Debug, Deserialize, Serialize, Config)]
+#[derive(Debug, Deserialize, Serialize, Config, JsonSchema)]
 pub struct Settings {
     /// Where to read from
     source: String,
@@ -43,7 +43,7 @@ impl Backup {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 struct Limits {
     #[serde(default)]
     retries: u8,

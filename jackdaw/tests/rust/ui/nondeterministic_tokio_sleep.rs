@@ -2,7 +2,7 @@
 use jackdaw::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Name {
     pub name: String,
 }
