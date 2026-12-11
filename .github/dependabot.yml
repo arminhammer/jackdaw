@@ -1,4 +1,5 @@
-# Weekly version updates, each ecosystem's in one grouped PR. Security updates come separately, as they happen.
+# Weekly version updates, each ecosystem's patch and minor updates in a grouped PR each, and each major update on its
+# own. Security updates come separately, as they happen. Patch PRs merge themselves (dependabot-automerge.yml).
 version: 2
 updates:
   - package-ecosystem: "cargo"
@@ -6,16 +7,20 @@ updates:
     schedule:
       interval: "weekly"
     groups:
-      cargo:
-        update-types: ["minor", "patch"]
+      cargo-patch:
+        update-types: ["patch"]
+      cargo-minor:
+        update-types: ["minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     groups:
-      actions:
-        patterns: ["*"]
+      actions-patch:
+        update-types: ["patch"]
+      actions-minor:
+        update-types: ["minor"]
     ignore:
       # Pinned on purpose: 1.99.0 matches rust-toolchain.toml and 1.94 is the MSRV.
       - dependency-name: "dtolnay/rust-toolchain"

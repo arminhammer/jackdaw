@@ -1,0 +1,79 @@
+name: Patch release
+
+# Opens a PR that bumps the patch version when only dependency updates are unreleased. It merges itself once the checks
+# pass, and release-on-merge.yml releases it. Any other unreleased commit stops this until a release is made by hand.
+on:
+  schedule:
+    - cron: "0 12 * * 3" # Wednesdays, after the weekly Dependabot run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    name: Open the version bump PR
+    runs-on: ubuntu-latest
+    steps:
+      # A GitHub App's token, not GITHUB_TOKEN: what GITHUB_TOKEN opens or merges starts no workflows, so neither the
+      # checks nor the release would run.
+      - name: Get the app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Check for unreleased dependency updates
+        id: check
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          if git diff --quiet "$tag" HEAD -- Cargo.lock Cargo.toml '*/Cargo.toml'; then
+            echo "No dependency changes since $tag"
+          elif git log --format=%s "$tag"..HEAD | grep -v '^chore(deps)'; then
+            echo "The commits above are not dependency updates: release them by hand"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cargo-edit
+        if: steps.check.outputs.release
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-edit
+
+      - name: Bump the patch version
+        id: version
+        if: steps.check.outputs.release
+        run: |
+          cargo set-version --workspace --bump patch
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          sed -i "s/^version: .*/version: $version/; s/^appVersion: .*/appVersion: \"$version\"/" chart/Chart.yaml
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Open the PR
+        id: pr
+        if: steps.check.outputs.release
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app.outputs.token }}
+          sign-commits: true # `main` requires signed commits
+          branch: release/patch
+          delete-branch: true
+          title: "chore(release): v${{ steps.version.outputs.version }}"
+          commit-message: "chore(release): v${{ steps.version.outputs.version }}"
+          body: Patch release of the dependency updates merged since the last release.
+
+      - name: Enable auto-merge
+        if: steps.pr.outputs.pull-request-number
+        run: gh pr merge --auto --squash "$PR"
+        env:
+          PR: ${{ steps.pr.outputs.pull-request-url }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
