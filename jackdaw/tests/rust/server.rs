@@ -220,12 +220,16 @@ async fn a_signal_reaches_a_run_on_another_engine() -> TestResult {
         .await;
     api.until_status("w", "running").await;
 
-    let (status, _) = api.post("/v1/runs/w/signals/finish", None).await;
+    let (status, _) = api
+        .post("/v1/runs/w/signals/finish", Some(Value::Null))
+        .await;
     assert_eq!(status, 202);
     api.until_status("w", "completed").await;
 
     // It has ended: signalling it is a client error.
-    let (status, body) = api.post("/v1/runs/w/signals/finish", None).await;
+    let (status, body) = api
+        .post("/v1/runs/w/signals/finish", Some(Value::Null))
+        .await;
     assert_eq!((status, &body["error"]["kind"]), (400, &json!("invalid")));
     Ok(())
 }
@@ -546,13 +550,18 @@ async fn workers_publish_their_workflows_and_the_control_plane_checks_against_th
     api.post("/v1/runs", Some(request("waiter", "s", json!(null))))
         .await;
     api.until_status("s", "running").await;
-    let (status, body) = api.post("/v1/runs/s/signals/nope", None).await;
+    let (status, body) = api.post("/v1/runs/s/signals/nope", Some(Value::Null)).await;
     assert_eq!(status, 400, "{body}");
     let (status, _) = api
         .post("/v1/runs/s/signals/finish", Some(json!({"unexpected": 1})))
         .await;
     assert_eq!(status, 400);
-    let (status, _) = api.post("/v1/runs/s/signals/finish", None).await;
+    // The argument is a JSON body: none at all is not `null`.
+    let (status, body) = api.post("/v1/runs/s/signals/finish", None).await;
+    assert_eq!((status, &body["error"]["kind"]), (415, &json!("invalid")));
+    let (status, _) = api
+        .post("/v1/runs/s/signals/finish", Some(Value::Null))
+        .await;
     assert_eq!(status, 202);
     Ok(())
 }

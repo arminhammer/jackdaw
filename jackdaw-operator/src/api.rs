@@ -30,6 +30,7 @@
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -179,6 +180,22 @@ impl Failure {
             format!("{PLURAL}.{GROUP} \"{name}\" not found"),
         )
     }
+}
+
+/// A request body that could not be read as `what`.
+fn unreadable(what: &str, rejection: &JsonRejection) -> Failure {
+    let (code, reason) = match rejection.status() {
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "UnsupportedMediaType")
+        }
+        StatusCode::PAYLOAD_TOO_LARGE => (StatusCode::PAYLOAD_TOO_LARGE, "RequestEntityTooLarge"),
+        _ => (StatusCode::BAD_REQUEST, "BadRequest"),
+    };
+    Failure::new(
+        code,
+        reason,
+        format!("the body is not {what}: {}", rejection.body_text()),
+    )
 }
 
 impl From<Error> for Failure {
@@ -644,11 +661,10 @@ async fn create_run(
     Path(namespace): Path<String>,
     Query(query): Query<WriteQuery>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<NewRun>, JsonRejection>,
 ) -> Result<Response, Failure> {
     refuse_dry_run(query.dry_run.is_some())?;
-    let new: NewRun = serde_json::from_slice(&body)
-        .map_err(|e| Failure::bad_request(format!("the body is not a {KIND}: {e}")))?;
+    let Json(new) = body.map_err(|e| unreadable(&format!("a {KIND}"), &e))?;
     let expected = format!("{GROUP}/{VERSION}");
     if new.api_version.is_some_and(|version| version != expected)
         || new.kind.is_some_and(|kind| kind != KIND)
@@ -748,11 +764,13 @@ async fn delete_run(
     Query(query): Query<WriteQuery>,
     body: Bytes,
 ) -> Result<Response, Failure> {
-    let options: DeleteOptions = if body.is_empty() {
+    // The body is optional, and `Option<Json<_>>` would drop one sent without a content type, preconditions and all.
+    let options = if body.is_empty() {
         DeleteOptions::default()
     } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| Failure::bad_request(format!("the body is not DeleteOptions: {e}")))?
+        Json::<DeleteOptions>::from_bytes(&body)
+            .map_err(|e| unreadable("DeleteOptions", &e))?
+            .0
     };
     refuse_dry_run(query.dry_run.is_some() || !options.dry_run.is_empty())?;
     let id = format!("{namespace}.{name}");

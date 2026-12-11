@@ -2,12 +2,13 @@ use super::control::ListParams;
 use super::{Control, SubmitRequest};
 use crate::api::Deletion;
 use crate::api::Error;
+use axum::Json;
 use axum::Router;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, body::Bytes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -97,6 +98,21 @@ impl ApiError {
     }
 }
 
+impl From<JsonRejection> for ApiError {
+    /// A body of the wrong shape is `400` like any other invalid request: `422` is for what a workflow rejects.
+    fn from(rejection: JsonRejection) -> Self {
+        let status = match rejection.status() {
+            StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
+            other => other,
+        };
+        Self {
+            status,
+            kind: "invalid",
+            message: rejection.body_text(),
+        }
+    }
+}
+
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         let (status, kind) = match &error {
@@ -132,9 +148,9 @@ impl IntoResponse for ApiError {
 
 async fn submit(
     State(control): Shared,
-    body: Result<Json<SubmitRequest>, axum::extract::rejection::JsonRejection>,
+    body: Result<Json<SubmitRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(request) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let Json(request) = body?;
     let submitted = control.submit(request).await?;
     let status = if submitted.created {
         StatusCode::CREATED
@@ -179,14 +195,9 @@ async fn history(State(control): Shared, Path(id): Path<String>) -> Result<Json<
 async fn signal(
     State(control): Shared,
     Path((id, name)): Path<(String, String)>,
-    body: Bytes,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let argument = if body.iter().all(u8::is_ascii_whitespace) {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::bad_request(format!("the body is not JSON: {e}")))?
-    };
+    let Json(argument) = body?;
     control.signal(&id, &name, argument).await?;
     Ok(StatusCode::ACCEPTED)
 }

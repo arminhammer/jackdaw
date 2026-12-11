@@ -50,7 +50,7 @@
 //! | `GET /v1/runs/{id}/history` | [`history`](Control::history): `{"items": [...]}`, oldest first |
 //! | `DELETE /v1/runs/{id}` | [`delete`](Control::delete): `200`, or `202` while the run is being cancelled |
 //! | `GET /v1/changes?since=&limit=` | [`changes`](Control::changes): what happened to runs after a revision |
-//! | `POST /v1/runs/{id}/signals/{name}` (the argument as the body) | [`signal`](Control::signal): `202` |
+//! | `POST /v1/runs/{id}/signals/{name}` (the argument as a JSON body, `null` for none) | [`signal`](Control::signal): `202` |
 //! | `POST /v1/runs/{id}/cancel` | [`cancel`](Control::cancel): `202` |
 //!
 //! With the `mcp-server` feature the same router also serves the operations as [MCP](https://modelcontextprotocol.io)

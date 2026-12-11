@@ -344,6 +344,12 @@ async fn a_bad_resource_creates_nothing() {
     let dry = format!("{}{RUNS}?dryRun=All", api.base);
     let valid = run("a", json!({"workflow": "api/double", "input": 1}));
     assert_eq!(api.send(api.client.post(dry).json(&valid)).await.0, 400);
+    let untyped = api.client.post(format!("{}{RUNS}", api.base));
+    let (status, refused) = api.send(untyped.body(valid.to_string())).await;
+    assert_eq!(
+        (status, &refused["reason"]),
+        (415, &json!("UnsupportedMediaType"))
+    );
     assert!(
         api.get(RUNS).await.1["items"]
             .as_array()
@@ -372,6 +378,10 @@ async fn deleting_a_running_run_shows_it_terminating_until_it_has_ended() {
         .delete("s", json!({"preconditions": {"uid": "another"}}))
         .await;
     assert_eq!((status, &conflict["reason"]), (409, &json!("Conflict")));
+    // As in Kubernetes, options sent without a content type count too.
+    let untyped = api.client.delete(format!("{}{RUNS}/s", api.base));
+    let body = json!({"preconditions": {"uid": "another"}}).to_string();
+    assert_eq!(api.send(untyped.body(body)).await.0, 409);
     let (status, _) = api
         .delete("s", json!({"preconditions": {"uid": uid}}))
         .await;
