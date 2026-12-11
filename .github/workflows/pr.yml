@@ -60,7 +60,7 @@ jobs:
         run: cargo hack clippy -p jackdaw-wf --each-feature --no-dev-deps -- -D warnings
 
   # The library as a dependency of a program built for WASI: it must compile for wasm32-wasip2 with the features that
-  # work there, and the example programs must run under wasmtime (`just wasm`).
+  # work there, and the example programs must run under wasmtime (`mise run wasm`).
   wasm:
     name: WebAssembly (WASI)
     runs-on: ubuntu-latest
@@ -76,11 +76,11 @@ jobs:
           components: clippy
           targets: wasm32-wasip2
 
-      - name: Install wasmtime
-        uses: bytecodealliance/actions/wasmtime/setup@v1
-
-      - name: Install just
-        uses: taiki-e/install-action@just
+      # Only wasmtime of the tools in mise.toml; Rust is the toolchain above.
+      - name: Install mise and wasmtime
+        uses: jdx/mise-action@v5
+        with:
+          install_args: wasmtime
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -91,7 +91,10 @@ jobs:
             jackdaw -> ../target/wasm-fixtures
 
       - name: Build for WASI and run under wasmtime
-        run: just wasm
+        run: mise run wasm
+        env:
+          # Do not install the other tools in mise.toml.
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
 
   web:
     name: Web UI
