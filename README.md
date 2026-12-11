@@ -167,15 +167,16 @@ submodules/       the Open Workflow specification, for the conformance tests
 ## Development
 
 The toolchain is pinned in `rust-toolchain.toml` (Rust 1.99 for development); the minimum supported Rust version is
-1.94. Common tasks have [`just`](https://github.com/casey/just) recipes:
+1.94. Tools and common tasks are managed with [mise](https://mise.jdx.dev)
+(`mise trust && mise install` once):
 
 ```sh
-just build         # build the workspace
-just test-lib      # the library's executable specification (Gherkin features in jackdaw/tests/lib)
-just test-all      # every test suite
-just lint          # clippy with warnings denied
-just deny          # licenses and dependency sources
-just semver        # the public API against the latest release
+mise run build     # build the workspace
+mise run test-lib  # the library's executable specification (Gherkin features in jackdaw/tests/lib)
+mise run test-all  # every test suite
+mise run lint      # clippy with warnings denied
+mise run deny      # licenses and dependency sources
+mise run semver    # the public API against the latest release
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the test suites and their environment variables, the spec-driven
