@@ -164,7 +164,7 @@ serde-saphyr = { version = "2", default-features = false, features = ["deseriali
 jackdaw = { package = "jackdaw-wf", path = ".", features = ["full"] }
 metrics = "0.24"
 indicatif = { version = "0.18", features = ["in_memory"] }
-metrics-util = { version = "0.20", default-features = false, features = ["debugging"] }
+metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "testing"] }
