@@ -251,7 +251,7 @@ fn docker_image_exists() -> bool {
 fn test_00_docker_image_available() {
     assert!(
         docker_image_exists(),
-        "Docker image 'jackdaw:latest' not found. Run 'just docker-build' first."
+        "Docker image 'jackdaw:latest' not found. Run 'mise run docker-build' first."
     );
 }
 

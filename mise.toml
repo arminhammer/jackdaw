@@ -1,0 +1,439 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+# Tools and tasks for development: `mise install`, then `mise tasks` to list and `mise run <task>` to run.
+# Rust itself comes from rustup, pinned in rust-toolchain.toml.
+
+[tools]
+node = "24"
+wasmtime = "latest"
+# Cross-compilation of the static binaries
+zig = "latest"
+cargo-zigbuild = "latest"
+# Coverage, licenses, public API
+"aqua:taiki-e/cargo-llvm-cov" = "latest"
+cargo-deny = "latest"
+cargo-binstall = "latest" # so that `cargo:` tools download a binary instead of compiling
+"cargo:cargo-semver-checks" = "latest"
+# Pre-commit hooks
+prek = "latest"
+
+# ============================================================================
+# Setup
+# ============================================================================
+
+[tasks.init]
+description = "Set up a clone: submodules and cross-compilation targets"
+run = [
+    { task = "submodules" },
+    "rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl",
+]
+
+[tasks.submodules]
+description = "Pull and sync git submodules"
+run = "git submodule update --init --recursive"
+
+[tasks.update-dsl]
+description = "Vendor the Open Workflow DSL models into jackdaw/src/dsl"
+# Copied verbatim (no edits) from `core/src/models` of the SDK. The commit is recorded in jackdaw/src/dsl/UPSTREAM.
+# e.g. `mise run update-dsl` or
+# `mise run update-dsl https://github.com/open-workflow-specification/sdk-rust.git v1.0.0`
+usage = '''
+arg "[repo]" help="SDK repository" default="https://github.com/arminhammer/sdk-rust.git"
+arg "[ref]" help="Branch, tag or commit" default="main"
+'''
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git clone --quiet "$usage_repo" "$tmp/sdk"
+git -C "$tmp/sdk" checkout --quiet "$usage_ref"
+rev=$(git -C "$tmp/sdk" rev-parse HEAD)
+rm -rf jackdaw/src/dsl
+cp -r "$tmp/sdk/core/src/models" jackdaw/src/dsl
+cp "$tmp/sdk/LICENSE" jackdaw/src/dsl/LICENSE
+# The SDK's unit tests (in its lib.rs), run as `dsl::unit_tests`: without lib.rs's `mod models;`, and with
+# serde-saphyr in place of serde_yaml.
+sed -e '/^pub mod models;$/d' -e 's/serde_yaml::/serde_saphyr::/g' "$tmp/sdk/core/src/lib.rs" > jackdaw/src/dsl/unit_tests.rs
+printf 'repository: %s\nref: %s\nrevision: %s\npath: core/src/models\ntests: core/src/lib.rs (unit_tests.rs)\n' "$usage_repo" "$usage_ref" "$rev" > jackdaw/src/dsl/UPSTREAM
+echo "jackdaw/src/dsl now at $rev"
+git status --short jackdaw/src/dsl
+'''
+
+# ============================================================================
+# Build and check
+# ============================================================================
+
+[tasks.build]
+description = "Build the project"
+run = "cargo build"
+
+[tasks.build-release]
+description = "Build in release mode"
+run = "cargo build --release"
+
+[tasks.build-static]
+description = "Build a static Linux x86_64 binary (zigbuild, musl)"
+run = "cargo zigbuild --release --target x86_64-unknown-linux-musl"
+
+[tasks.check]
+description = "Check code without building"
+run = "cargo check"
+
+[tasks.fmt]
+description = "Format code"
+run = "cargo fmt"
+
+[tasks.lint]
+description = "Run clippy with warnings denied"
+run = "cargo clippy --all-targets --all-features -- -D warnings"
+
+[tasks.lint-panics]
+description = "Check for potential panics (unwrap, expect, etc.)"
+run = '''
+cargo clippy -- \
+    -W clippy::unwrap_used \
+    -W clippy::expect_used \
+    -W clippy::panic \
+    -W clippy::indexing_slicing
+'''
+
+[tasks.deny]
+description = "Check dependency licenses, versions and sources (deny.toml)"
+run = "cargo deny check licenses bans sources"
+
+[tasks.semver]
+description = "Check the public API against the latest release on crates.io"
+run = "cargo semver-checks -p jackdaw-wf --all-features"
+
+[tasks.wasm]
+description = "Check the library for WebAssembly (WASI) and run its programs under wasmtime"
+run = [{ task = "wasm-check" }, { task = "wasm-test" }]
+
+[tasks.wasm-check]
+description = "Clippy for wasm32-wasip2 with the features that work there"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+for features in "" "redb" "metrics" "redb,metrics" "config" "yaml" "yaml,redb,http-client,metrics,config"; do
+    echo "== wasm32-wasip2 with features [$features]"
+    cargo clippy -p jackdaw-wf --no-default-features --features "$features" --target wasm32-wasip2 -- -D warnings
+done
+'''
+
+[tasks.wasm-test]
+description = "Run the programs built for wasm32-wasip2 under wasmtime"
+env = { JACKDAW_REQUIRE_WASM = "1" }
+run = "cargo test -p jackdaw-wf --test lib_features -- --tags '@wasm'"
+
+# ============================================================================
+# Tests
+# ============================================================================
+
+[tasks.test]
+description = "Run all unit tests"
+run = "cargo test --lib"
+
+[tasks.test-all]
+description = "Run all tests (unit and integration, including the library BDD specs)"
+run = "cargo test"
+
+[tasks.test-lib]
+# Extra arguments go to cucumber, e.g. `mise run test-lib --tags '@crash and not @todo'`
+description = "Run the library BDD feature specs in jackdaw/tests/lib (skips @todo scenarios)"
+run = "cargo test -p jackdaw-wf --test lib_features --"
+
+[tasks.test-ctk]
+description = "Run all CTK integration tests (consolidated report)"
+run = "cargo test --test ctk_conformance"
+
+[tasks.test-examples]
+description = "Run the example tests"
+run = "cargo test --test example_tests"
+
+[tasks.test-validate]
+description = "Run the validation tests"
+run = "cargo test --test validate_tests"
+
+[tasks.test-listeners]
+description = "Run listener tests (gRPC and HTTP/OpenAPI)"
+run = "cargo test --test listener_tests --no-fail-fast"
+
+[tasks.test-nested-workflows]
+description = "Run nested workflow tests"
+run = "cargo test --test nested_workflow_tests --no-fail-fast"
+
+[tasks.test-docker]
+description = "Build the Docker image and run the Docker integration tests"
+run = [{ task = "docker-build" }, "cargo test --test docker_integration_tests"]
+
+[tasks.test-e2e]
+# Once: `cd web && npx playwright install chromium`
+description = "End-to-end tests of the web UI in a browser"
+dir = "web"
+run = ["npm ci", "npm run test:e2e"]
+
+[tasks.test-kind]
+# Needs helm and a Docker or Podman API that runs privileged containers
+description = "Install the Helm chart in a one-node Kubernetes cluster and use it"
+run = "cargo test -p jackdaw-operator --test kind -- --ignored --nocapture"
+
+# ============================================================================
+# Coverage
+# ============================================================================
+
+[tasks.coverage]
+description = "Generate a coverage report for all tests and open it"
+run = "cargo llvm-cov --all-features --workspace --html --open"
+
+[tasks.coverage-report]
+description = "Generate a coverage report without opening the browser"
+run = "cargo llvm-cov --all-features --workspace --html"
+
+[tasks.coverage-clean]
+description = "Clean coverage data"
+run = "cargo llvm-cov clean"
+
+# ============================================================================
+# Cleanup
+# ============================================================================
+
+[tasks.clean]
+description = "Clean build artifacts"
+run = "cargo clean"
+
+[tasks.clean-test-containers]
+description = "Remove the PostgreSQL test containers"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Cleaning up PostgreSQL test containers..."
+docker ps -aq --filter "ancestor=postgres:16-alpine" 2>/dev/null | xargs -r docker rm -f || true
+podman ps -aq --filter "ancestor=postgres:16-alpine" 2>/dev/null | xargs -r podman rm -f || true
+echo "✓ Test containers cleaned"
+'''
+
+[tasks.clean-containers-all]
+description = "Remove all stopped containers"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Cleaning up all stopped containers..."
+docker container prune -f 2>/dev/null || true
+podman container prune -f 2>/dev/null || true
+echo "✓ All stopped containers cleaned"
+'''
+
+# ============================================================================
+# Release binaries
+# ============================================================================
+
+[tasks.build-linux-amd64]
+description = "Build a static Linux binary (x86_64, musl)"
+run = "cargo zigbuild --release --target x86_64-unknown-linux-musl"
+
+[tasks.build-linux-arm64]
+description = "Build a static Linux binary (ARM64, musl)"
+run = "cargo zigbuild --release --target aarch64-unknown-linux-musl"
+
+[tasks.build-macos-amd64]
+description = "Build a macOS binary (Intel)"
+run = "cargo build --release --target x86_64-apple-darwin"
+
+[tasks.build-macos-arm64]
+description = "Build a macOS binary (Apple Silicon)"
+run = "cargo build --release --target aarch64-apple-darwin"
+
+[tasks.build-macos-universal]
+description = "Build a universal macOS binary (Intel and Apple Silicon)"
+run = [
+    { task = "build-macos-amd64" },
+    { task = "build-macos-arm64" },
+    '''
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p target/universal-apple-darwin/release
+lipo -create \
+    target/x86_64-apple-darwin/release/jackdaw \
+    target/aarch64-apple-darwin/release/jackdaw \
+    -output target/universal-apple-darwin/release/jackdaw
+echo "Universal macOS binary created: target/universal-apple-darwin/release/jackdaw"
+''',
+]
+
+[tasks.build-all-release]
+description = "Build all release binaries (Linux x86_64, Linux ARM64, macOS universal)"
+run = [
+    { task = "build-linux-amd64" },
+    { task = "build-linux-arm64" },
+    { task = "build-macos-universal" },
+    '''
+echo "All release binaries built:"
+echo "  - target/x86_64-unknown-linux-musl/release/jackdaw"
+echo "  - target/aarch64-unknown-linux-musl/release/jackdaw"
+echo "  - target/universal-apple-darwin/release/jackdaw"
+''',
+]
+
+[tasks.package-release]
+description = "Package release binaries with a version tag"
+usage = 'arg "<version>" help="Version in the archive names"'
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p dist
+
+# Linux x86_64
+tar -czf "dist/jackdaw-$usage_version-linux-amd64.tar.gz" \
+    -C target/x86_64-unknown-linux-musl/release jackdaw
+
+# Linux ARM64
+tar -czf "dist/jackdaw-$usage_version-linux-arm64.tar.gz" \
+    -C target/aarch64-unknown-linux-musl/release jackdaw
+
+# macOS Universal
+tar -czf "dist/jackdaw-$usage_version-macos-universal.tar.gz" \
+    -C target/universal-apple-darwin/release jackdaw
+
+# Generate checksums
+cd dist
+shasum -a 256 "jackdaw-$usage_version"-*.tar.gz > "jackdaw-$usage_version-checksums.txt"
+cd ..
+
+echo "✓ Release packages created in dist/"
+ls -lh "dist/jackdaw-$usage_version"-*
+'''
+
+[tasks.show-binary-sizes]
+description = "Show binary sizes"
+run = '''
+echo "Binary sizes:"
+ls -lh target/x86_64-unknown-linux-musl/release/jackdaw 2>/dev/null || echo "  x86_64-linux-musl: not built"
+ls -lh target/aarch64-unknown-linux-musl/release/jackdaw 2>/dev/null || echo "  aarch64-linux-musl: not built"
+ls -lh target/universal-apple-darwin/release/jackdaw 2>/dev/null || echo "  universal-apple-darwin: not built"
+'''
+
+# ============================================================================
+# Docker builds (Linux cross-compilation)
+# ============================================================================
+
+[tasks.docker-build]
+description = "Build the Docker image for the current platform"
+run = "docker buildx build -f jackdaw-cli/Dockerfile --load -t jackdaw:latest ."
+
+[tasks.docker-build-multiplatform]
+description = "Build the Docker image for amd64 and arm64"
+run = "docker buildx build -f jackdaw-cli/Dockerfile --platform linux/amd64,linux/arm64 -t jackdaw:latest ."
+
+[tasks.docker-build-push]
+description = "Build and push the multi-platform Docker image"
+run = "docker buildx build -f jackdaw-cli/Dockerfile --platform linux/amd64,linux/arm64 -t jackdaw:latest --push ."
+
+[tasks.docker-build-linux-amd64]
+description = "Build the Linux x86_64 binary in Docker"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Building Linux x86_64 binary in Docker..."
+docker buildx build \
+    -f jackdaw-cli/Dockerfile \
+    --platform linux/amd64 \
+    --target builder \
+    --load \
+    -t jackdaw-builder:linux-amd64 .
+echo "Extracting binary..."
+mkdir -p dist
+docker create --name jackdaw-extract jackdaw-builder:linux-amd64
+docker cp jackdaw-extract:/out/jackdaw ./dist/jackdaw-linux-amd64
+docker rm jackdaw-extract
+echo "Linux x86_64 binary ready: ./dist/jackdaw-linux-amd64"
+ls -lh ./dist/jackdaw-linux-amd64
+file ./dist/jackdaw-linux-amd64
+'''
+
+[tasks.docker-build-linux-arm64]
+description = "Build the Linux ARM64 binary in Docker"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Building Linux ARM64 binary in Docker..."
+docker buildx build \
+    -f jackdaw-cli/Dockerfile \
+    --platform linux/arm64 \
+    --target builder \
+    --load \
+    -t jackdaw-builder:linux-arm64 .
+echo "Extracting binary..."
+mkdir -p dist
+docker create --name jackdaw-extract jackdaw-builder:linux-arm64
+docker cp jackdaw-extract:/out/jackdaw ./dist/jackdaw-linux-arm64
+docker rm jackdaw-extract
+echo "Linux ARM64 binary ready: ./dist/jackdaw-linux-arm64"
+ls -lh ./dist/jackdaw-linux-arm64
+file ./dist/jackdaw-linux-arm64
+'''
+
+[tasks.docker-build-linux]
+description = "Build both Linux binaries in Docker"
+# One after the other: both use a container named jackdaw-extract.
+run = [
+    { task = "docker-build-linux-amd64" },
+    { task = "docker-build-linux-arm64" },
+    '''
+echo ""
+echo "All Linux binaries built:"
+ls -lh ./dist/jackdaw-linux-*
+''',
+]
+
+[tasks.docker-build-all]
+description = "Build all release binaries (Linux in Docker, macOS native)"
+run = [
+    { task = "docker-build-linux" },
+    { task = "build-macos-universal" },
+    '''
+echo ""
+echo "All release binaries ready:"
+ls -lh ./dist/jackdaw-*
+ls -lh ./target/universal-apple-darwin/release/jackdaw
+''',
+]
+
+# ============================================================================
+# Web UI and publishing
+# ============================================================================
+
+[tasks.web]
+description = "Build the web UI into jackdaw/ui-dist, which the `ui` feature embeds"
+dir = "web"
+run = ["npm ci", "npm run build"]
+
+[tasks.publish-dry-run]
+description = "Package and verify the published crates without uploading"
+# `--allow-dirty`: cargo counts the built UI, which git ignores, as an uncommitted change.
+run = [
+    { task = "web" },
+    "cargo package --list --allow-dirty -p jackdaw-wf | grep -x ui-dist/index.html",
+    "cargo publish --dry-run --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli",
+]
+
+[tasks.publish-crate]
+description = "Publish the crates to crates.io. Irreversible: run publish-dry-run first"
+run = [
+    { task = "web" },
+    '''
+#!/usr/bin/env bash
+set -euo pipefail
+# Publishing needs `--allow-dirty` for the built UI, so check here that nothing else is uncommitted.
+changes=$(git status --porcelain -- Cargo.toml Cargo.lock jackdaw jackdaw-macros jackdaw-cli)
+if [ -n "$changes" ]; then
+    echo "Commit these first:" >&2
+    echo "$changes" >&2
+    exit 1
+fi
+cargo package --list --allow-dirty -p jackdaw-wf | grep -x ui-dist/index.html
+echo "Publishing jackdaw-wf-macros, jackdaw-wf and jackdaw-cli to crates.io..."
+cargo publish --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
+echo "✓ Published to crates.io"
+''',
+]

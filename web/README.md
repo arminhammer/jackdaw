@@ -16,9 +16,9 @@ The end-to-end tests in `e2e/` drive the built UI with Playwright against
 `jackdaw-operator/examples/e2e_server.rs`: the real server over an in-memory store, with a worker whose workflows reach
 every state. Playwright starts it with `cargo run`, on port 18099 (`E2E_ADDRESS` to change it).
 
-**Build the UI before the server** (`just web` from the repository root). A server built without `ui-dist` serves a
-page that says so. CI and the release workflow build it before packaging the crate, and `just publish-dry-run` and
-`just publish-crate` do the same.
+**Build the UI before the server** (`mise run web` from the repository root). A server built without `ui-dist` serves a
+page that says so. CI and the release workflow build it before packaging the crate, and `mise run publish-dry-run` and
+`mise run publish-crate` do the same.
 
 Serve it from your own program with `jackdaw::server::router(control).merge(jackdaw::server::ui())`; `jackdaw-operator`
 does. It must be at the root of its host, and it has the same lack of authentication as the API.

@@ -67,7 +67,7 @@ workers:
 
 ## Test
 
-`just test-kind` builds the images, starts a one-node Kubernetes cluster (the `kindest/node` image, run with
+`mise run test-kind` builds the images, starts a one-node Kubernetes cluster (the `kindest/node` image, run with
 testcontainers), installs the chart and uses it: a run completed by two workers, the UI, MCP, `helm test`, an upgrade,
 pods stopping, and a second release over your own Secret. It needs `helm` and a Docker or Podman API that runs
 privileged containers, and removes the cluster when it ends. The worker it deploys,
