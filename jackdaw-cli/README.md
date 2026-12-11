@@ -99,7 +99,7 @@ The `jackdaw` binary can be downloaded from the releases page.
 The most straightforward way to install `jackdaw` is to clone the repository and run 
 
 ```bash
-just build-static
+mise run build-static
 ```
 
 This will compile the release binary.

@@ -5,7 +5,7 @@
 //! `HELM`), the network (to pull images) and several minutes.
 //!
 //! ```text
-//! just test-kind
+//! mise run test-kind
 //! ```
 //!
 //! The images are built with `docker`, or with `podman` when `DOCKER_HOST` points at Podman (`CONTAINER_CLI` to
@@ -502,7 +502,7 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "needs privileged containers, helm and several minutes: `just test-kind`"]
+#[ignore = "needs privileged containers, helm and several minutes: `mise run test-kind`"]
 async fn the_helm_chart_installs_and_runs_workflows() -> Result<()> {
     let program = std::env::var("HELM").unwrap_or_else(|_| "helm".to_string());
     // Before the minutes of building.

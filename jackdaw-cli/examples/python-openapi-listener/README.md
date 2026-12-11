@@ -105,7 +105,7 @@ class AddResponse(TypedDict):
 
 1. Build the base Jackdaw Docker image:
    ```bash
-   just docker-build
+   mise run docker-build
    ```
 
 ### Build the Example Container
