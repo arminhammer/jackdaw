@@ -283,7 +283,7 @@ jobs:
   # Publishes jackdaw-wf-macros, jackdaw-wf and jackdaw-cli (cargo orders them) after the GitHub release, so the
   # binaries `cargo binstall jackdaw-cli` downloads already exist. Publishing cannot be undone (a version can only be
   # yanked), so the job runs only once the repository variable PUBLISH_CRATES is "true": publish the first version by
-  # hand with `just publish-dry-run` and `just publish-crate`, then turn it on. Needs the CARGO_REGISTRY_TOKEN secret.
+  # hand with `mise run publish-dry-run` and `mise run publish-crate`, then turn it on. Needs the CARGO_REGISTRY_TOKEN secret.
   publish-crates:
     name: Publish to crates.io
     needs: [check-changes, create-release]

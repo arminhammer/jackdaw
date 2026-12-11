@@ -4,7 +4,7 @@ set -e
 # Check if jackdaw:latest exists
 if ! docker images | grep -q "jackdaw.*latest"; then
     echo "Error: jackdaw:latest image not found"
-    echo "Please build it first with: just docker-build"
+    echo "Please build it first with: mise run docker-build"
     exit 1
 fi
 
