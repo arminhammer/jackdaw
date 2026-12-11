@@ -161,13 +161,13 @@ pub mod cache;
 /// Vendored verbatim from `core/src/models` of the
 /// [Open Workflow Specification Rust SDK](https://github.com/open-workflow-specification/sdk-rust) (Apache-2.0, copyright The
 /// Serverless Workflow Authors; see `src/dsl/LICENSE`, and `src/dsl/UPSTREAM` for the commit). Do not edit these
-/// files; run `just update-dsl` to pull a new revision.
+/// files; run `mise run update-dsl` to pull a new revision.
 #[cfg(feature = "yaml")]
 #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
 #[allow(missing_docs, rustdoc::all, clippy::all, clippy::pedantic, clippy::restriction)]
 #[rustfmt::skip]
 pub mod dsl;
-// The SDK's own unit tests, vendored from its lib.rs by `just update-dsl`.
+// The SDK's own unit tests, vendored from its lib.rs by `mise run update-dsl`.
 #[cfg(all(test, feature = "yaml"))]
 #[allow(unused, clippy::all, clippy::pedantic, clippy::restriction)]
 #[rustfmt::skip]

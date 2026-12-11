@@ -90,7 +90,7 @@ def handler(request: AddRequest) -> AddResponse:
 
 1. Build the jackdaw base image:
    ```bash
-   just docker-build
+   mise run docker-build
    ```
 
 ### Build the Calculator API Image
