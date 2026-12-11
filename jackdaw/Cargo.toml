@@ -26,7 +26,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 jackdaw-macros = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util"] }
 tracing = "0.1"
 snafu = "0.9.2"
@@ -160,7 +160,7 @@ otel = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
 [dev-dependencies]
 tempfile = "3"
 # The vendored SDK unit tests serialize YAML.
-serde-saphyr = { version = "2", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
 jackdaw = { package = "jackdaw-wf", path = ".", features = ["full"] }
 metrics = "0.24"
 indicatif = { version = "0.18", features = ["in_memory"] }
