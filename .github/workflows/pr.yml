@@ -466,3 +466,31 @@ jobs:
       # Fails on any vulnerability; unmaintained-crate warnings are reported, not fatal.
       - name: Run security audit
         run: cargo audit
+
+  # The one check `main` requires: it passes only if every job above did. Add new jobs to `needs`.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs:
+      - lint
+      - features
+      - wasm
+      - web
+      - chart
+      - kind
+      - docs
+      - msrv
+      - deny
+      - semver
+      - package
+      - build-docker-for-tests
+      - test
+      - specs-on-stores
+      - build
+      - security-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the results
+        run: test "$OK" = true
+        env:
+          OK: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
