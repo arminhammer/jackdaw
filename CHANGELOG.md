@@ -13,6 +13,8 @@ The next release is 0.4.0 (the workspace version is already 0.4.0).
 
 ### Changed
 
+- Development tasks and tools are managed with [mise](https://mise.jdx.dev) (`mise.toml`) instead of `just`:
+  `just <recipe>` is now `mise run <task>`.
 - **Breaking:** every workflow input, and the argument of every `#[signal]` and `#[update]`, must implement
   `JsonSchema`, in addition to the `serde` traits. The bound is on `WorkflowDef::In` and on `SignalHandler::new` and
   `UpdateHandler::new`, through the new `api::Payload` trait, so a type without `#[derive(JsonSchema)]` does not
