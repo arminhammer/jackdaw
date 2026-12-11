@@ -37,7 +37,7 @@ base64 = "0.23"
 futures = "0.3"
 sha2 = "0.11"
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
-metrics = { version = "0.24", optional = true }
+metrics = { version = "0.25", optional = true }
 # otel: W3C trace context across listeners and HTTP calls.
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
 tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
@@ -162,7 +162,7 @@ tempfile = "3"
 # The vendored SDK unit tests serialize YAML.
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize", "serialize"] }
 jackdaw = { package = "jackdaw-wf", path = ".", features = ["full"] }
-metrics = "0.24"
+metrics = "0.25"
 indicatif = { version = "0.18", features = ["in_memory"] }
 metrics-util = { version = "0.20", default-features = false, features = ["debugging"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
