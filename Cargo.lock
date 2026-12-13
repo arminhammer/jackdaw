@@ -2092,7 +2092,7 @@ dependencies = [
  "jaq-std",
  "jsonschema",
  "metrics 0.24.6",
- "metrics-util 0.21.0",
+ "metrics-util",
  "openapiv3-extended",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -2605,40 +2605,23 @@ dependencies = [
 
 [[package]]
 name = "metrics-exporter-prometheus"
-version = "0.18.3"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1db0d8f1fc9e62caebd0319e11eaec5822b0186c171568f0480b46a0137f9108"
+checksum = "35b1bf7b78f45da08f1b25d6ca972ba8ea827ecb212ce84ea9356ccc0d34887f"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "evmap",
  "http-body-util",
  "hyper",
  "hyper-util",
  "indexmap 2.14.2",
  "ipnet",
- "metrics 0.24.6",
- "metrics-util 0.20.4",
+ "metrics 0.25.1",
+ "metrics-util",
  "quanta",
  "thiserror",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "metrics-util"
-version = "0.20.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96f8722f8562635f92f8ed992f26df0532266eb03d5202607c20c0d7e9745e13"
-dependencies = [
- "crossbeam-epoch",
- "crossbeam-utils",
- "hashbrown 0.16.1",
- "metrics 0.24.6",
- "quanta",
- "rand 0.9.5",
- "rand_xoshiro 0.7.0",
- "rapidhash",
- "sketches-ddsketch 0.3.2",
 ]
 
 [[package]]
@@ -2653,10 +2636,11 @@ dependencies = [
  "loom",
  "metrics 0.25.1",
  "ordered-float 5.5.1",
+ "quanta",
  "rand 0.10.3",
- "rand_xoshiro 0.8.2",
+ "rand_xoshiro",
  "rapidhash",
- "sketches-ddsketch 0.4.2",
+ "sketches-ddsketch",
 ]
 
 [[package]]
@@ -3425,15 +3409,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_xoshiro"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f703f4665700daf5512dcca5f43afa6af89f09db47fb56be587f80636bda2d41"
-dependencies = [
- "rand_core 0.9.5",
 ]
 
 [[package]]
@@ -4210,12 +4185,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "sketches-ddsketch"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45f82fa313d625dd72aaa65ec0c9f8c95407add0510c1bef3c18ea7257ec34ce"
 
 [[package]]
 name = "sketches-ddsketch"
