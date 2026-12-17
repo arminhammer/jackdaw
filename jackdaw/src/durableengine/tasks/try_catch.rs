@@ -46,8 +46,13 @@ pub async fn exec_try_task(
                             let json_start = error_str.find('{');
                             let json_end = error_str.rfind('}');
 
-                            if let (Some(start), Some(end)) = (json_start, json_end) {
-                                if let Ok(parsed) = serde_json::from_str(&error_str[start..=end]) {
+                            // `get`, not indexing: a message may hold its `}` before its `{`.
+                            let json = json_start
+                                .zip(json_end)
+                                .and_then(|(start, end)| error_str.get(start..=end));
+
+                            if let Some(json) = json {
+                                if let Ok(parsed) = serde_json::from_str(json) {
                                     parsed
                                 } else {
                                     // If extraction failed, create a generic error object

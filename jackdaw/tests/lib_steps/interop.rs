@@ -319,6 +319,60 @@ async fn execute_yaml_workflow(world: &mut LibWorld) {
     world.notes.insert("receipt".into(), json!(receipt));
 }
 
+/// A message in which the first `{` comes after the last `}`.
+const REFUSAL: &str = "rejected } by {gateway";
+
+#[task(name = "payments.refuse")]
+async fn refuse(_input: Value) -> Result<Value, TaskError> {
+    Err(TaskError::non_retryable(REFUSAL))
+}
+
+const REFUSE_YAML: &str = r#"
+document: { dsl: '1.0.3', namespace: interop, name: refused, version: '1.0.0' }
+do:
+  - attempt:
+      try:
+        - pay:
+            call: payments.refuse
+      catch:
+        do:
+          - recover:
+              set:
+                recovered: true
+"#;
+
+#[given(regex = r#"^the Rust task "payments\.refuse" that fails with "rejected \} by \{gateway"$"#)]
+fn refuse_registered(_world: &mut LibWorld) {}
+
+#[given(regex = r#"^a YAML workflow that calls it inside "try" and recovers in "catch"$"#)]
+fn yaml_recovers(world: &mut LibWorld) {
+    world.notes.insert("yaml".into(), json!(REFUSE_YAML));
+}
+
+#[when("I execute the YAML workflow that recovers")]
+async fn execute_recovering(world: &mut LibWorld) {
+    let workflow = Workflow::<Value, Value>::from_yaml(REFUSE_YAML).expect("parses");
+    let engine = world
+        .builder()
+        .task(Refuse)
+        .build()
+        .expect("the engine builds");
+    let outcome = engine
+        .execute(&workflow, json!({}))
+        .await
+        .expect("starts")
+        .await;
+    world.notes.insert(
+        "recovery".into(),
+        json!(outcome.map_err(|error| error.to_string())),
+    );
+}
+
+#[then(regex = r#"^the output is the recovery made by "catch"$"#)]
+fn recovered(world: &mut LibWorld) {
+    assert_eq!(world.notes["recovery"], json!({"Ok": {"recovered": true}}));
+}
+
 const RAISE_YAML: &str = r#"
 document: { dsl: '1.0.3', namespace: interop, name: raise, version: '1.0.0' }
 do:

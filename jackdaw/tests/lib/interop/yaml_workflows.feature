@@ -39,6 +39,12 @@ Feature: Rust and YAML workflows on one engine
     Then the events are "WorkflowStarted", "TaskStarted", "TaskFaulted", "WorkflowFailed"
     And the "TaskFaulted" event names the task "explode"
 
+  Scenario: A YAML try catches a failure whose message has braces out of order
+    Given the Rust task "payments.refuse" that fails with "rejected } by {gateway"
+    And a YAML workflow that calls it inside "try" and recovers in "catch"
+    When I execute the YAML workflow that recovers
+    Then the output is the recovery made by "catch"
+
   Scenario: Starting a finished YAML run again under its id returns its output
     Given a YAML workflow with a "call: payments.charge" task
     When I execute the YAML workflow twice under the id "daily"
