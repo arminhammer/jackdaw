@@ -1064,8 +1064,14 @@ impl Shared {
         lock(&self.instances).get(id).cloned()
     }
 
-    fn remember(&self, core: &Arc<InstanceCore>, handle: JoinHandle<()>) {
+    /// Lists the instance as running here. Before its task is spawned: the task forgets it when it ends, which it may do
+    /// before `spawn` returns.
+    fn remember(&self, core: &Arc<InstanceCore>) {
         lock(&self.instances).insert(core.id.clone(), Arc::clone(core));
+    }
+
+    /// Keeps the handle of an instance's task, so that the engine can stop it.
+    fn track(&self, handle: JoinHandle<()>) {
         let mut running = lock(&self.running);
         running.retain(|handle| !handle.is_finished());
         running.push(handle);
@@ -1536,6 +1542,7 @@ impl Shared {
         let weak = Arc::downgrade(self);
         let for_task = Arc::clone(&core);
         let workflow = entry.id.clone();
+        self.remember(&core);
         let handle = super::observe::spawn(async move {
             let publish = PublishOnDrop(Arc::clone(&for_task));
             // The workflow's span closes with this block, before its result is published: a caller with the result
@@ -1572,11 +1579,17 @@ impl Shared {
             }
             .instrument(span)
             .await;
+            // Forgotten before the result is published: a caller with the result can restart or purge the instance at
+            // once, without being told it is still running.
+            if for_task.ended_durably.load(Ordering::SeqCst)
+                && let Some(shared) = weak.upgrade()
+            {
+                shared.forget(&for_task.id);
+            }
             publish.0.publish(result);
             if let Some(shared) = weak.upgrade()
                 && for_task.ended_durably.load(Ordering::SeqCst)
             {
-                shared.forget(&for_task.id);
                 let mut recorded = recorded;
                 if root {
                     let created_at = lock(&for_task.journal).created_at;
@@ -1597,7 +1610,7 @@ impl Shared {
             *lock(&core.lease_until) = Some(super::clock::after(now, leasing.ttl));
         }
         let _ = core.abort.set(handle.abort_handle());
-        self.remember(&core, handle);
+        self.track(handle);
         if root {
             // The cancellation that came with a deletion request may have been lost with an earlier engine. The instance
             // is running now, so a failure to look is only logged.
@@ -1720,6 +1733,7 @@ impl Shared {
         let for_task = Arc::clone(&core);
         let weak = Arc::downgrade(self);
         let persistence = Arc::clone(&self.persistence);
+        self.remember(&core);
         let handle = super::observe::spawn(async move {
             let publish = PublishOnDrop(Arc::clone(&for_task));
             // The YAML engine hands over only the run's opening and ending; its tasks' events are in the store, so
@@ -1791,19 +1805,21 @@ impl Shared {
                 let run = shared.indexed_run(&lock(&for_task.journal));
                 recorded = shared.record_change(&publish.0.id, &run).await;
             }
-            publish.0.publish(result);
+            // Forgotten before the result is published, as for a Rust workflow.
             if let Some(shared) = weak.upgrade() {
                 shared.forget(&publish.0.id);
-                if ended
-                    && recorded
-                    && let Some(leasing) = &shared.leasing
-                    && let Err(error) = shared
-                        .persistence
-                        .release_lease(&publish.0.id, &leasing.owner)
-                        .await
-                {
-                    tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
-                }
+            }
+            publish.0.publish(result);
+            if ended
+                && recorded
+                && let Some(shared) = weak.upgrade()
+                && let Some(leasing) = &shared.leasing
+                && let Err(error) = shared
+                    .persistence
+                    .release_lease(&publish.0.id, &leasing.owner)
+                    .await
+            {
+                tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
             }
         });
         if let Some(leasing) = &self.leasing {
@@ -1811,7 +1827,7 @@ impl Shared {
             *lock(&core.lease_until) = Some(super::clock::after(self.clock.now(), leasing.ttl));
         }
         let _ = core.abort.set(handle.abort_handle());
-        self.remember(&core, handle);
+        self.track(handle);
         Launched { core }
     }
 
