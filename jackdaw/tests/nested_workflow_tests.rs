@@ -108,6 +108,7 @@ impl NestedWorkflowWorld {
 #[tokio::main]
 async fn main() {
     NestedWorkflowWorld::cucumber()
-        .run("tests/fixtures/nested-workflows/")
+        .fail_on_skipped()
+        .run_and_exit("tests/fixtures/nested-workflows/")
         .await;
 }

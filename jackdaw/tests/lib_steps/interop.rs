@@ -957,6 +957,8 @@ async fn downstream_cargo(world: &LibWorld, args: &[&str]) -> (bool, String) {
             .arg("--offline")
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", format!("{dir}/../target"))
+            // CI turns color on, and the steps read the messages.
+            .env("CARGO_TERM_COLOR", "never")
             .output(),
     )
     .await

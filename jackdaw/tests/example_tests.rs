@@ -201,6 +201,7 @@ async fn then_workflow_completes(world: &mut ExampleWorld) {
 #[tokio::main]
 async fn main() {
     ExampleWorld::cucumber()
-        .run("tests/fixtures/examples/features/")
+        .fail_on_skipped()
+        .run_and_exit("tests/fixtures/examples/features/")
         .await;
 }

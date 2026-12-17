@@ -129,7 +129,8 @@ async fn main() {
         .run_until(async {
             ListenerWorld::cucumber()
                 .max_concurrent_scenarios(1) // Run one scenario at a time
-                .run("tests/fixtures/listeners/features/")
+                .fail_on_skipped()
+                .run_and_exit("tests/fixtures/listeners/features/")
                 .await;
         })
         .await;

@@ -350,7 +350,7 @@ async fn calls_container(world: &mut LibWorld, image: String, command: String) {
     .await;
 }
 
-#[then(regex = r#"^the step returns stdout "(.*)"(?: and exit code (\d+))?$"#)]
+#[then(regex = r#"(?s)^the step returns stdout "(.*)"(?: and exit code (\d+))?$"#)]
 async fn returns_stdout(world: &mut LibWorld, stdout: String, code: String) {
     let last = world.last();
     let output = world

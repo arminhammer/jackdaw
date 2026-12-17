@@ -149,7 +149,7 @@ async fn main() {
                 }
             })
         })
-        .filter_run("tests/lib", |feature, rule, scenario| {
+        .filter_run_and_exit("tests/lib", |feature, rule, scenario| {
             !(skipped(&feature.tags)
                 || rule.is_some_and(|r| skipped(&r.tags))
                 || skipped(&scenario.tags))

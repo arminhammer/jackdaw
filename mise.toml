@@ -141,7 +141,11 @@ run = "cargo test"
 [tasks.test-lib]
 # Extra arguments go to cucumber, e.g. `mise run test-lib --tags '@crash and not @todo'`
 description = "Run the library BDD feature specs in jackdaw/tests/lib (skips @todo scenarios)"
-run = "cargo test -p jackdaw-wf --test lib_features --"
+# `call: mcp` runs against an example, which `--test` alone does not build. Extra arguments go to the last command.
+run = [
+    "cargo build -p jackdaw-wf --all-features --example mcp_stub_server",
+    "cargo test -p jackdaw-wf --test lib_features --",
+]
 
 [tasks.test-ctk]
 description = "Run all CTK integration tests (consolidated report)"
