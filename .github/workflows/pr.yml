@@ -438,29 +438,6 @@ jobs:
           JACKDAW_TEST_STORE: ${{ matrix.store }}
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/jackdaw_test
 
-  # Speed depends on the machine, so this reports a slowdown without blocking a merge: it is not one of the jobs that
-  # `ci-ok` waits for.
-  performance:
-    name: Performance (not required)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.0
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: performance
-
-      - name: Run the scenarios that measure speed
-        run: cargo test -p jackdaw-wf --all-features --test lib_features -- --tags '@performance'
-        env:
-          JACKDAW_PERFORMANCE: "1"
-
   build:
     name: Build Check
     runs-on: ubuntu-latest

@@ -81,7 +81,7 @@ Feature: Batch import with fan-out and fan-in
     Then the journal size grows linearly with the number of chunks
 
   # How fast it runs does depend on the machine. `@performance` scenarios run on request (JACKDAW_PERFORMANCE=1, or
-  # `mise run test-performance`), so that a busy machine cannot fail a build.
+  # `mise run test-performance`) and in the release pipeline, so that a busy machine cannot fail a pull request.
   @implemented @performance
   Scenario: A large fan-out stays fast
     When I execute "Import" with 5000 chunks and parallelism 64 on a Redb store
