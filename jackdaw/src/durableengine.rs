@@ -22,6 +22,13 @@ use crate::{
 
 use super::cache::CacheProvider;
 
+/// Sends `event` to whoever follows the run. They may have stopped listening, which does not affect it.
+async fn report(events: &tokio::sync::mpsc::Sender<WorkflowEvent>, event: WorkflowEvent) {
+    if let Err(unsent) = events.send(event).await {
+        tracing::debug!(event = ?unsent.0, "nobody is following the run");
+    }
+}
+
 /// The store streams that keep the events published on an engine (see [`DurableEngine::publish`]), one per day:
 /// `__jackdaw_emitted__/2026-11-01`. They have events and no checkpoint, so they are never listed as instances, and a
 /// day's stream is deleted whole once it is older than the engine's retention (see `Engine::sweep`).
@@ -318,7 +325,9 @@ impl DurableEngine {
         if let Err(error) = self.persistence.save_event(stored).await {
             tracing::warn!(%error, "an emitted event could not be stored: a listen task that resumes later will miss it");
         }
-        let _ = self.events.send(event);
+        if self.events.send(event).is_err() {
+            tracing::trace!("an event was emitted with nobody subscribed");
+        }
     }
 
     /// The events published on the engine since `since`, from the store, oldest first.
@@ -619,7 +628,7 @@ impl DurableEngine {
                     initial_data: input.clone(),
                 }
             };
-            let _ = event_tx.send(opening).await;
+            report(&event_tx, opening).await;
 
             // Create a temporary engine for this execution
             // This is needed because we can't move self into the spawned task
@@ -640,13 +649,15 @@ impl DurableEngine {
                     engine
                 }
                 Err(e) => {
-                    let _ = event_tx
-                        .send(WorkflowEvent::WorkflowFailed {
+                    report(
+                        &event_tx,
+                        WorkflowEvent::WorkflowFailed {
                             instance_id: instance_id_clone.clone(),
                             error: format!("Failed to create engine: {}", e),
                             timestamp: clock.now(),
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                     return;
                 }
             };
@@ -667,14 +678,16 @@ impl DurableEngine {
                     let duration_ms = Utc::now()
                         .signed_duration_since(start_time)
                         .num_milliseconds();
-                    let _ = event_tx
-                        .send(WorkflowEvent::WorkflowCompleted {
+                    report(
+                        &event_tx,
+                        WorkflowEvent::WorkflowCompleted {
                             instance_id: instance_id_clone,
                             final_data,
                             timestamp: temp_engine.clock.now(),
                             duration_ms,
-                        })
-                        .await;
+                        },
+                    )
+                    .await;
                 }
                 Err(e) => {
                     // For TaskExecution errors (e.g., from Raise tasks), extract just the message
@@ -702,8 +715,10 @@ impl DurableEngine {
                         timestamp: temp_engine.clock.now(),
                     };
                     // Stored, so recovery knows the instance ended and does not resume it.
-                    let _ = temp_engine.persistence.save_event(failed.clone()).await;
-                    let _ = event_tx.send(failed).await;
+                    if let Err(error) = temp_engine.persistence.save_event(failed.clone()).await {
+                        tracing::error!(%error, "a failed instance could not be recorded as ended: recovery may resume it");
+                    }
+                    report(&event_tx, failed).await;
                 }
             }
 
@@ -866,7 +881,7 @@ impl DurableEngine {
                 Ok(r) => r,
                 Err(e) => {
                     // Task execution failed - emit task.faulted.v1 event
-                    let _ = ctx
+                    let faulted = ctx
                         .services
                         .persistence
                         .save_event(WorkflowEvent::TaskFaulted {
@@ -876,6 +891,9 @@ impl DurableEngine {
                             timestamp: ctx.services.clock.now(),
                         })
                         .await;
+                    if let Err(error) = faulted {
+                        tracing::warn!(%error, task = %task_name, "the task's failure could not be recorded");
+                    }
 
                     return Err(e);
                 }

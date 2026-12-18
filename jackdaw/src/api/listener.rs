@@ -567,8 +567,10 @@ pub(crate) struct Serving {
 impl Serving {
     /// Stops accepting and waits (up to `grace`) for the requests in flight.
     pub(crate) async fn stop(&self, grace: std::time::Duration) {
-        if let Some(stop) = lock(&self.stop).take() {
-            let _ = stop.send(());
+        if let Some(stop) = lock(&self.stop).take()
+            && stop.send(()).is_err()
+        {
+            tracing::debug!("the server had already stopped");
         }
         let task = lock(&self.task).take();
         if let Some(mut task) = task
@@ -705,11 +707,15 @@ async fn serve_http(
         };
         router = router.route(&route.path, on(filter, handler));
     }
-    let _ = axum::serve(socket, router)
+    let served = axum::serve(socket, router)
         .with_graceful_shutdown(async move {
-            let _ = stopped.await;
+            // A dropped sender means stop, the same as a sent one.
+            stopped.await.unwrap_or_default();
         })
         .await;
+    if let Err(error) = served {
+        tracing::error!(%error, "the HTTP listener stopped with an error");
+    }
 }
 
 #[cfg(feature = "grpc-listener")]
@@ -761,8 +767,13 @@ async fn serve_grpc(
         .map(|addr| addr.to_string())
         .unwrap_or_default();
     let server = GrpcListener::from_descriptors(addr, service, files, handlers);
-    if server.serve_on(socket).await.is_ok() {
-        let _ = stopped.await;
-        let _ = server.stop().await;
+    if let Err(error) = server.serve_on(socket).await {
+        tracing::error!(%error, "the gRPC listener could not serve");
+        return;
+    }
+    // A dropped sender means stop, the same as a sent one.
+    stopped.await.unwrap_or_default();
+    if let Err(error) = server.stop().await {
+        tracing::warn!(%error, "the gRPC listener did not stop cleanly");
     }
 }

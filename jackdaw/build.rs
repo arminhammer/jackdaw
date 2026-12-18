@@ -1,7 +1,5 @@
 //! Embeds the built web UI (feature `ui`): writes `ui_assets.rs`, a table of the files in `ui-dist/`, which `web/`
 //! builds into.
-
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const NOT_BUILT: &str = "<!doctype html><meta charset=utf-8><title>jackdaw</title>\
@@ -52,11 +50,10 @@ fn main() -> std::io::Result<()> {
     let mut table = String::from("static ASSETS: &[(&str, &[u8])] = &[\n");
     for (name, path) in files {
         // `{:?}` quotes and escapes both as Rust string literals.
-        let _ = writeln!(
-            table,
-            "    ({name:?}, include_bytes!({:?})),",
+        table.push_str(&format!(
+            "    ({name:?}, include_bytes!({:?})),\n",
             path.display().to_string()
-        );
+        ));
     }
     table.push_str("];\n");
     std::fs::write(out.join("ui_assets.rs"), table)

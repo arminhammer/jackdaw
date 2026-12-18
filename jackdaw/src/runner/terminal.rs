@@ -116,7 +116,9 @@ impl Terminal {
             None => text.to_string(),
         };
         // A hidden target drops the line, which is what a pipe wants.
-        let _ = self.multi.println(text);
+        if let Err(error) = self.multi.println(text) {
+            tracing::debug!(%error, "progress could not be written");
+        }
     }
 
     fn show_running(&self) {

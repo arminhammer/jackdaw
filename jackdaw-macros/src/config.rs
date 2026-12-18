@@ -54,16 +54,30 @@ pub fn expand(item: TokenStream) -> syn::Result<TokenStream> {
                 })?;
             } else if attr.path().is_ident("serde") {
                 // `rename` changes the key the value is stored under; `skip` leaves it out altogether.
-                let _ = attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("rename") {
-                        key = meta.value()?.parse::<syn::LitStr>()?.value();
-                    } else if meta.path.is_ident("skip") {
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("skip") {
                         skip = true;
+                    } else if meta.path.is_ident("rename") && meta.input.peek(syn::token::Paren) {
+                        // `rename(serialize = "..", deserialize = "..")`: the input is read, so deserialize counts.
+                        meta.parse_nested_meta(|side| {
+                            let name = side.value()?.parse::<syn::LitStr>()?.value();
+                            if side.path.is_ident("deserialize") {
+                                key = name;
+                            }
+                            Ok(())
+                        })?;
+                    } else if meta.path.is_ident("rename") {
+                        key = meta.value()?.parse::<syn::LitStr>()?.value();
                     } else if meta.input.peek(syn::Token![=]) {
                         let _: Expr = meta.value()?.parse()?;
+                    } else if meta.input.peek(syn::token::Paren) {
+                        // Another list, such as `bound(..)`: nothing in it names a key.
+                        let ignored;
+                        syn::parenthesized!(ignored in meta.input);
+                        ignored.parse::<TokenStream>()?;
                     }
                     Ok(())
-                });
+                })?;
             }
         }
         if skip {
@@ -122,4 +136,25 @@ fn element(ty: &Type) -> (&Type, bool) {
         }
     }
     (ty, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand;
+
+    #[test]
+    fn a_flag_takes_the_key_the_value_is_read_under_whatever_else_serde_is_told() {
+        let flags = expand(quote::quote! {
+            struct Input {
+                #[serde(rename(serialize = "out", deserialize = "api-key"))]
+                key: String,
+                #[serde(bound(deserialize = "T: Default"), rename = "max-size")]
+                size: u64,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(flags.contains("key : \"api-key\""), "{flags}");
+        assert!(flags.contains("key : \"max-size\""), "{flags}");
+    }
 }

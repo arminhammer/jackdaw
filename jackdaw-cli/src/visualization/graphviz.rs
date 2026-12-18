@@ -1,7 +1,6 @@
 use jackdaw::dsl::task::TaskDefinition;
 use jackdaw::dsl::workflow::WorkflowDefinition;
 use snafu::prelude::*;
-use std::fmt::Write as FmtWrite;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -43,7 +42,7 @@ impl GraphvizProvider {
         let mut dot = String::new();
 
         // Graph header
-        let _ = writeln!(&mut dot, "digraph \"{}\" {{", workflow.document.name);
+        dot.push_str(&format!("digraph \"{}\" {{\n", workflow.document.name));
         dot.push_str("  rankdir=TB;\n");
         dot.push_str("  node [shape=box, style=\"rounded,filled\", fontname=\"Helvetica\"];\n");
         dot.push_str("  edge [fontname=\"Helvetica\", fontsize=10];\n\n");
@@ -76,10 +75,9 @@ impl GraphvizProvider {
                         TaskExecutionState::NotExecuted => color, // Default
                     };
                 }
-                let _ = writeln!(
-                    &mut dot,
-                    "  \"{name}\" [label=\"{label}\", shape={shape}, fillcolor=\"{color}\"];"
-                );
+                dot.push_str(&format!(
+                    "  \"{name}\" [label=\"{label}\", shape={shape}, fillcolor=\"{color}\"];\n"
+                ));
             }
         }
 
@@ -94,19 +92,19 @@ impl GraphvizProvider {
             // Start to first task
             // Start to first task
             if let Some(first) = task_names.first() {
-                let _ = writeln!(&mut dot, "  start -> \"{first}\";");
+                dot.push_str(&format!("  start -> \"{first}\";\n"));
             }
             // Sequential flow between tasks
             // Sequential flow between tasks
             for pair in task_names.windows(2) {
                 if let [from, to] = pair {
-                    let _ = writeln!(&mut dot, "  \"{from}\" -> \"{to}\";");
+                    dot.push_str(&format!("  \"{from}\" -> \"{to}\";\n"));
                 }
             }
             // Last task to end
             // Last task to end
             if let Some(last) = task_names.last() {
-                let _ = writeln!(&mut dot, "  \"{last}\" -> end;");
+                dot.push_str(&format!("  \"{last}\" -> end;\n"));
             }
         }
 

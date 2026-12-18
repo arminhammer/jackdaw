@@ -556,9 +556,11 @@ pub(crate) fn http_request(method: &str, url: &str) {
         Ok(mut parsed) => {
             parsed.set_query(None);
             parsed.set_fragment(None);
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            span.record("url.full", parsed.as_str());
+            let stripped = parsed.set_username("").is_ok() && parsed.set_password(None).is_ok();
+            // Both refuse a URL with no host, which cannot hold credentials; record nothing that still has any.
+            if stripped || (parsed.username().is_empty() && parsed.password().is_none()) {
+                span.record("url.full", parsed.as_str());
+            }
             if let Some(host) = parsed.host_str() {
                 span.record("server.address", host);
                 span.record("otel.name", format!("HTTP {method} {host}").as_str());
@@ -1421,7 +1423,9 @@ fn continue_trace(span: &tracing::Span, header: impl Fn(&str) -> Option<String>)
     }
     let parent =
         opentelemetry::global::get_text_map_propagator(|propagator| propagator.extract(&found));
-    let _ = span.set_parent(parent);
+    if let Err(error) = span.set_parent(parent) {
+        tracing::debug!(%error, "the trace could not be joined to its caller's");
+    }
 }
 
 #[cfg(not(feature = "otel"))]

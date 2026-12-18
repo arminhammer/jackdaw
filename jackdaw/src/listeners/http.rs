@@ -227,7 +227,8 @@ impl Listener for HttpListener {
             // Convert the stateless router into a make_service
             if let Err(e) = axum::serve(listener, app.into_make_service())
                 .with_graceful_shutdown(async {
-                    shutdown_rx.await.ok();
+                    // A dropped sender means stop, the same as a sent one.
+                    shutdown_rx.await.unwrap_or_default();
                 })
                 .await
             {
@@ -250,16 +251,20 @@ impl Listener for HttpListener {
         // Send shutdown signal
         {
             let mut shutdown = self.shutdown_tx.write().await;
-            if let Some(tx) = shutdown.take() {
-                let _ = tx.send(());
+            if let Some(tx) = shutdown.take()
+                && tx.send(()).is_err()
+            {
+                tracing::debug!("the server had already stopped");
             }
         }
 
         // Wait for server to finish
         {
             let mut handle_lock = self.server_handle.write().await;
-            if let Some(handle) = handle_lock.take() {
-                let _ = handle.await;
+            if let Some(handle) = handle_lock.take()
+                && let Err(error) = handle.await
+            {
+                tracing::error!(%error, "the HTTP server task failed");
             }
         }
 

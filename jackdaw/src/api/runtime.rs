@@ -1613,7 +1613,7 @@ impl Shared {
         if let Some(leasing) = &self.leasing {
             *lock(&core.lease_until) = Some(super::clock::after(now, leasing.ttl));
         }
-        let _ = core.abort.set(handle.abort_handle());
+        core.abort.get_or_init(|| handle.abort_handle());
         self.track(handle);
         if root {
             // The cancellation that came with a deletion request may have been lost with an earlier engine. The instance
@@ -1830,7 +1830,7 @@ impl Shared {
             core.leased.store(true, Ordering::SeqCst);
             *lock(&core.lease_until) = Some(super::clock::after(self.clock.now(), leasing.ttl));
         }
-        let _ = core.abort.set(handle.abort_handle());
+        core.abort.get_or_init(|| handle.abort_handle());
         self.track(handle);
         Launched { core }
     }
@@ -3593,7 +3593,7 @@ pub(crate) async fn drive<W: WorkflowDef>(
             (handler.read)(&lock(&query_state), &view).map_err(Error::Engine)
         }),
     };
-    let _ = core.dispatch.set(dispatch);
+    core.dispatch.get_or_init(|| dispatch);
     core.dispatch_ready.notify_waiters();
 
     // Signals from journals written before signals were ordered are applied up front, as they always were. Ordered

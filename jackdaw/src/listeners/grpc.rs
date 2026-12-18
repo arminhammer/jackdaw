@@ -144,8 +144,10 @@ impl Listener for GrpcListener {
         tracing::info!("Stopping gRPC listener on {}", self.bind_addr);
 
         let mut shutdown = self.shutdown_tx.write().await;
-        if let Some(tx) = shutdown.take() {
-            let _ = tx.send(());
+        if let Some(tx) = shutdown.take()
+            && tx.send(()).is_err()
+        {
+            tracing::debug!("the server had already stopped");
         }
 
         Ok(())

@@ -147,10 +147,16 @@
 //! - A call type of your own: implement [`Executor`] (see the `custom_executor` example).
 //!
 //! The YAML interpreter that [`api`] is built on is private to the crate.
-// Arithmetic that can overflow and `as` casts that can cut a value down are refused outside tests.
+// Outside tests, refuse arithmetic that can overflow, `as` casts that can cut a value down, and thrown-away errors.
 #![cfg_attr(
     not(test),
-    deny(clippy::arithmetic_side_effects, clippy::as_conversions)
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::let_underscore_future,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
 )]
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

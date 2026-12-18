@@ -1,7 +1,13 @@
-// Arithmetic that can overflow and `as` casts that can cut a value down are refused outside tests.
+// Outside tests, refuse arithmetic that can overflow, `as` casts that can cut a value down, and thrown-away errors.
 #![cfg_attr(
     not(test),
-    deny(clippy::arithmetic_side_effects, clippy::as_conversions)
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::let_underscore_future,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
 )]
 
 use clap::Parser;

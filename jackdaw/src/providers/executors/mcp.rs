@@ -218,7 +218,9 @@ impl Request {
         .map_err(|e| format!("MCP initialize failed: {e}"))?;
         let outcome = self.send(&client).await;
         // Closes the transport; a child process server is stopped.
-        let _ = client.cancel().await;
+        if let Err(error) = client.cancel().await {
+            tracing::debug!(%error, "the MCP connection did not close cleanly");
+        }
         outcome
     }
 

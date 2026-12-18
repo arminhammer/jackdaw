@@ -788,7 +788,7 @@ impl Engine {
             None,
             true,
         );
-        let _ = core.remote.set(holder);
+        core.remote.get_or_init(|| holder);
         let watched = Arc::clone(&core);
         let shared = Arc::downgrade(&self.shared);
         self.shared.spawn_background(async move {
@@ -1909,13 +1909,15 @@ impl Engine {
     #[cfg(feature = "yaml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
     pub async fn register_yaml_workflow<I, O>(&self, workflow: &super::workflow::Workflow<I, O>) {
-        // Registration only inserts into a map; the YAML engine reports no error for it.
-        let _ = self
+        let registered = self
             .shared
             .yaml
             .legacy
             .register_workflow(workflow.definition().clone())
             .await;
+        if let Err(error) = registered {
+            tracing::error!(%error, workflow = %workflow.definition().document.name, "the workflow was not registered");
+        }
     }
 
     /// Cancels an instance running in this engine, and its child workflows.
