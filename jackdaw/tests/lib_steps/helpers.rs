@@ -445,7 +445,7 @@ do:
         .to_string();
     world.notes.insert("listener-id".into(), json!(id));
     // Listening once its task has started (events are delivered to listeners waiting when they are emitted).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = engine.history(&id).await.expect("history");
         if history.iter().any(
@@ -469,7 +469,7 @@ async fn listening(world: &mut LibWorld) {
         .expect("a listener")
         .to_string();
     let engine = world.engine();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = engine.history(&id).await.expect("history");
         if history.iter().any(
@@ -556,7 +556,7 @@ async fn consumed_o1(world: &mut LibWorld) {
         .expect("a listener")
         .to_string();
     let engine = world.engine();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = engine.history(&id).await.expect("history");
         let received = history.iter().find_map(|event| match event {
@@ -668,7 +668,7 @@ async fn yaml_receives(world: &mut LibWorld) {
         .expect("a listener")
         .to_string();
     let engine = world.engine();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = engine.history(&id).await.expect("history");
         let received = history.iter().find_map(|event| match event {

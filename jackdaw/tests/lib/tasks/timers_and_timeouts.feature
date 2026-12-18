@@ -38,7 +38,7 @@ Feature: Sleeping and timeouts in Rust workflows
   Scenario: A sleep that is in a test runs instantly
     Given a "TestEngine" running a workflow that sleeps 30 days
     When I execute it
-    Then it completes in under a second of wall-clock time
+    Then it completes without waiting for its 30 day sleep
 
   @implemented @crash
   Scenario: A sleep resumes with only the remaining time

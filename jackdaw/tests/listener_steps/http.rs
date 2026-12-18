@@ -97,10 +97,10 @@ async fn when_http_python_add_endpoint_called(world: &mut ListenerWorld, path: S
         );
 
         // Spawn the workflow in the background using spawn_local (for !Send futures)
+        super::wait_until_free(8080).await;
         tokio::task::spawn_local(workflow_future);
 
-        // Wait a bit for listeners to start
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+        super::wait_for_listener(8080).await;
 
         // Store the abort handle for cleanup
         world.abort_handle = Some(abort_handle);

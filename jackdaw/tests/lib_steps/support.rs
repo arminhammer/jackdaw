@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -285,6 +285,8 @@ pub struct Probe {
     in_flight: Mutex<HashMap<String, usize>>,
     max_in_flight: Mutex<HashMap<String, usize>>,
     total_in_flight: AtomicUsize,
+    /// Counts the times running calls were abandoned: a call from before only leaves the books it was in.
+    epoch: AtomicU64,
     max_total_in_flight: AtomicUsize,
     gates: Mutex<HashMap<String, watch::Sender<bool>>>,
     tick: AtomicU64,
@@ -320,15 +322,19 @@ struct InFlight<'a> {
     probe: &'a Probe,
     name: String,
     index: usize,
+    epoch: u64,
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         let tick = self.probe.tick.fetch_add(1, Ordering::SeqCst);
-        if let Some(count) = lock(&self.probe.in_flight).get_mut(&self.name) {
-            *count = count.saturating_sub(1);
+        // A call of a dropped engine can end after `abandon_running` has reset the books, and then it is not in them.
+        if self.epoch == self.probe.epoch.load(Ordering::SeqCst) {
+            if let Some(count) = lock(&self.probe.in_flight).get_mut(&self.name) {
+                *count = count.saturating_sub(1);
+            }
+            self.probe.total_in_flight.fetch_sub(1, Ordering::SeqCst);
         }
-        self.probe.total_in_flight.fetch_sub(1, Ordering::SeqCst);
         let mut calls = lock(&self.probe.calls);
         if let Some(call) = calls.get_mut(self.index)
             && call.ended.is_none()
@@ -350,6 +356,7 @@ impl Probe {
             in_flight: Mutex::new(HashMap::new()),
             max_in_flight: Mutex::new(HashMap::new()),
             total_in_flight: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
             max_total_in_flight: AtomicUsize::new(0),
             gates: Mutex::new(HashMap::new()),
             tick: AtomicU64::new(0),
@@ -453,6 +460,7 @@ impl Probe {
             }
         }
         lock(&self.in_flight).clear();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.total_in_flight.store(0, Ordering::SeqCst);
     }
 
@@ -485,6 +493,7 @@ impl Probe {
         input: Value,
     ) -> (usize, Result<Value, TaskError>) {
         let key = task_key(name);
+        let epoch = self.epoch.load(Ordering::SeqCst);
         let n = {
             let mut counts = lock(&self.counts);
             let count = counts.entry(key.clone()).or_insert(0);
@@ -521,6 +530,7 @@ impl Probe {
             probe: self,
             name: key.clone(),
             index,
+            epoch,
         };
 
         let result = self.scripted(&key, n, ctx, input).await;
@@ -553,7 +563,7 @@ impl Probe {
         }
         if let Some(other) = &script.wait_for {
             let started = std::time::Instant::now();
-            while self.count(other) == 0 && started.elapsed() < Duration::from_secs(10) {
+            while self.count(other) == 0 && started.elapsed() < Duration::from_secs(60) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
@@ -697,24 +707,9 @@ pub fn null() -> Value {
 }
 
 /// Polls `condition` until it holds, letting short timers (retry delays) fire. Panics after `limit` of real time.
-pub async fn eventually(
-    clock: &TestClock,
-    limit: Duration,
-    mut condition: impl FnMut() -> bool,
-    what: &str,
-) {
-    let started = Instant::now();
-    loop {
-        if condition() {
-            return;
-        }
-        if started.elapsed() > limit {
-            panic!("timed out waiting until {what}");
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        clock.advance_next(Some(Duration::from_secs(60)));
-    }
-}
+/// How long a run on a virtual clock may take in real time. The sleeps it skips last days, so a run that waited for
+/// any of them overshoots this by orders of magnitude; the bound only has to survive a machine under heavy load.
+pub const NOT_WAITING: Duration = Duration::from_secs(60);
 
 /// Parses "3 hours", "40 minutes", "300 ms", "1 second", "30 days".
 pub fn duration(text: &str) -> Duration {

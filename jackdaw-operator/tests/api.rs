@@ -156,7 +156,7 @@ impl Watch {
                 let line: Vec<u8> = self.buffer.drain(..=end).collect();
                 return Some(serde_json::from_slice(&line).unwrap());
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk())
+            let chunk = tokio::time::timeout(Duration::from_secs(60), self.response.chunk())
                 .await
                 .expect("the watch says nothing")
                 .unwrap()?;

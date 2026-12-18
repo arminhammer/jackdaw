@@ -198,10 +198,10 @@ async fn execute_workflow_and_call_grpc(world: &mut ListenerWorld, method: Strin
     );
 
     // Start workflow in background using spawn_local (works with LocalSet)
+    super::wait_until_free(50051).await;
     tokio::task::spawn_local(workflow_future);
 
-    // Wait for listeners to start
-    tokio::time::sleep(tokio::time::Duration::from_millis(2000)).await;
+    super::wait_for_listener(50051).await;
 
     // Get the request payload
     let request_json = world

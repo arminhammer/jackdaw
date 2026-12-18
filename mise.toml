@@ -138,6 +138,11 @@ run = "cargo test --lib"
 description = "Run all tests (unit and integration, including the library BDD specs)"
 run = "cargo test"
 
+[tasks.test-performance]
+description = "Run the scenarios that measure speed: they depend on the machine, so the other tasks leave them out"
+env = { JACKDAW_PERFORMANCE = "1" }
+run = "cargo test -p jackdaw-wf --all-features --test lib_features -- --tags '@performance'"
+
 [tasks.test-lib]
 # Extra arguments go to cucumber, e.g. `mise run test-lib --tags '@crash and not @todo'`
 description = "Run the library BDD feature specs in jackdaw/tests/lib (skips @todo scenarios)"

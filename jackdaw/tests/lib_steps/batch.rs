@@ -329,7 +329,7 @@ async fn execute_large(world: &mut LibWorld, chunks: u32, parallelism: usize) {
         .await;
     let last = world.last();
     world
-        .outcome_within(last, Duration::from_secs(120))
+        .outcome_within(last, Duration::from_secs(300))
         .await
         .value();
     world

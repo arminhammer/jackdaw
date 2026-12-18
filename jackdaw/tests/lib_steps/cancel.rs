@@ -238,14 +238,11 @@ async fn its_instance_cancelled(world: &mut LibWorld) {
 
 #[then(regex = r"^the task stops within (\d+) seconds?$")]
 async fn stops_within(world: &mut LibWorld, seconds: u64) {
-    let started = std::time::Instant::now();
+    // The task loops until it is cancelled, so any bound that it ends within shows that it saw the cancellation.
     let last = world.last();
-    let outcome = world.outcome(last).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(seconds),
-        "took {:?}",
-        started.elapsed()
-    );
+    let outcome = world
+        .outcome_within(last, Duration::from_secs(seconds))
+        .await;
     assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
     assert!(
         world

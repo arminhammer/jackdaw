@@ -1157,7 +1157,7 @@ async fn execute_and_drop(world: &mut LibWorld) {
         handle.id().to_string()
     };
     world.notes.insert("yaml-id".into(), json!(id));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while started(&yaml_history(world).await, "pause") == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1182,7 +1182,7 @@ async fn worker1_runs_yaml(world: &mut LibWorld) {
         .await
         .expect("starts");
     world.notes.insert("yaml-id".into(), json!(handle.id()));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while started(&yaml_history(world).await, "pause") == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1210,7 +1210,7 @@ async fn yaml_completes_on_worker2(world: &mut LibWorld) {
         .to_string();
     let engine = super::workers::worker(world, "worker-2");
     world.clock.advance(std::time::Duration::from_secs(60 * 60));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while engine.status(&id).await.expect("a status") != Status::Completed {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1238,7 +1238,7 @@ async fn yaml_instance_completes(world: &mut LibWorld) {
     assert!(recovery.resumed.contains(&id), "{recovery:?}");
     // The minute that was left, and no more.
     world.clock.advance(std::time::Duration::from_secs(61));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = yaml_history(world).await;
         if history

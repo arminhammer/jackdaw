@@ -8,7 +8,7 @@ Feature: Testing workflows
   Scenario: TestEngine runs on a virtual clock
     Given a "TestEngine" with a workflow that sleeps 7 days between two tasks
     When I execute it
-    Then it completes in under one second of wall-clock time
+    Then it completes without waiting for its 7 day sleep
     And "clock().elapsed()" is 7 days
 
   @implemented
