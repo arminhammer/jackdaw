@@ -72,7 +72,12 @@ pub(crate) fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "float to integer saturates, and there is no `TryFrom` for it"
+    )]
     Ok(StdDuration::from_millis(total_ms as u64))
 }
 

@@ -352,13 +352,13 @@ impl DurableEngine {
             let pruned = lock_pruned(&self.emitted_pruned);
             pruned.unwrap_or_else(|| end.checked_sub_days(chrono::Days::new(366)).unwrap_or(end))
         };
-        let mut deleted = 0;
+        let mut deleted: usize = 0;
         let mut day = start;
         while day < end {
             self.persistence
                 .delete_instance(&emitted_stream(day))
                 .await?;
-            deleted += 1;
+            deleted = deleted.saturating_add(1);
             let Some(next) = day.succ_opt() else { break };
             day = next;
         }
@@ -664,7 +664,9 @@ impl DurableEngine {
             // Send completion or failure event
             match result {
                 Ok(final_data) => {
-                    let duration_ms = (Utc::now() - start_time).num_milliseconds();
+                    let duration_ms = Utc::now()
+                        .signed_duration_since(start_time)
+                        .num_milliseconds();
                     let _ = event_tx
                         .send(WorkflowEvent::WorkflowCompleted {
                             instance_id: instance_id_clone,
@@ -909,7 +911,9 @@ impl DurableEngine {
                 })
                 .unwrap_or(task_end_time); // Fallback if not found (shouldn't happen)
 
-            let duration_ms = (task_end_time - task_start_time).num_milliseconds();
+            let duration_ms = task_end_time
+                .signed_duration_since(task_start_time)
+                .num_milliseconds();
 
             // Format task output with duration
             output::format_task_output(&result, duration_ms);
@@ -1021,7 +1025,9 @@ impl DurableEngine {
             })
             .unwrap_or(workflow_end_time);
 
-        let workflow_duration_ms = (workflow_end_time - workflow_start_time).num_milliseconds();
+        let workflow_duration_ms = workflow_end_time
+            .signed_duration_since(workflow_start_time)
+            .num_milliseconds();
 
         ctx.services
             .persistence

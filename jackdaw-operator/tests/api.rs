@@ -399,3 +399,12 @@ async fn deleting_a_running_run_shows_it_terminating_until_it_has_ended() {
     assert_eq!(api.get(&format!("{RUNS}/s")).await.0, 404);
     assert_eq!(api.delete("s", json!({})).await.0, 404);
 }
+
+#[tokio::test]
+async fn a_watch_accepts_a_timeout_longer_than_the_clock_can_count() {
+    let api = Api::start().await;
+    api.submit("shop.a").await;
+    let mut watch = api.watch(&format!("timeoutSeconds={}", u64::MAX)).await;
+    let first = watch.next().await.unwrap();
+    assert_eq!(name_and_phase(&first), ("ADDED", "a", "Pending"));
+}

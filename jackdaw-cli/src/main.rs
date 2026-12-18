@@ -1,3 +1,9 @@
+// Arithmetic that can overflow and `as` casts that can cut a value down are refused outside tests.
+#![cfg_attr(
+    not(test),
+    deny(clippy::arithmetic_side_effects, clippy::as_conversions)
+)]
+
 use clap::Parser;
 use indicatif::{MultiProgress, ProgressDrawTarget};
 use snafu::prelude::*;

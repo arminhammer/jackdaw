@@ -147,6 +147,11 @@
 //! - A call type of your own: implement [`Executor`] (see the `custom_executor` example).
 //!
 //! The YAML interpreter that [`api`] is built on is private to the crate.
+// Arithmetic that can overflow and `as` casts that can cut a value down are refused outside tests.
+#![cfg_attr(
+    not(test),
+    deny(clippy::arithmetic_side_effects, clippy::as_conversions)
+)]
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

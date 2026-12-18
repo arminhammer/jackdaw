@@ -67,8 +67,14 @@ impl EngineClock for TokioClock {
     }
 
     fn sleep_until(&self, deadline: DateTime<Utc>) -> BoxFuture<'static, ()> {
-        let offset = (deadline - self.wall).to_std().unwrap_or(Duration::ZERO);
-        Box::pin(tokio::time::sleep_until(self.instant + offset))
+        let offset = deadline
+            .signed_duration_since(self.wall)
+            .to_std()
+            .unwrap_or(Duration::ZERO);
+        match self.instant.checked_add(offset) {
+            Some(at) => Box::pin(tokio::time::sleep_until(at)),
+            None => Box::pin(std::future::pending()),
+        }
     }
 }
 

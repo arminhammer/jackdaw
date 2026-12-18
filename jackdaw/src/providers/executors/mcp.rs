@@ -270,14 +270,18 @@ fn parse_timeout(value: &Value) -> std::result::Result<Duration, String> {
             .map_err(|e| format!("invalid `timeout`: {e}")),
         Value::Object(fields) => {
             let unit = |name: &str, millis: u64| {
-                fields.get(name).and_then(Value::as_u64).unwrap_or(0) * millis
+                fields
+                    .get(name)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .saturating_mul(millis)
             };
             Ok(Duration::from_millis(
                 unit("days", 86_400_000)
-                    + unit("hours", 3_600_000)
-                    + unit("minutes", 60_000)
-                    + unit("seconds", 1000)
-                    + unit("milliseconds", 1),
+                    .saturating_add(unit("hours", 3_600_000))
+                    .saturating_add(unit("minutes", 60_000))
+                    .saturating_add(unit("seconds", 1000))
+                    .saturating_add(unit("milliseconds", 1)),
             ))
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => {
@@ -391,4 +395,16 @@ fn bearer_token(auth: Option<&Value>) -> std::result::Result<Option<String>, Str
         .and_then(Value::as_str)
         .ok_or("the endpoint's authentication of an MCP call is `bearer` with a `token`")?;
     Ok(Some(token.to_string()))
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::parse_timeout;
+    use std::time::Duration;
+
+    #[test]
+    fn a_timeout_too_long_to_count_is_the_longest_one() {
+        let value = serde_json::json!({ "days": u64::MAX, "seconds": u64::MAX });
+        assert_eq!(parse_timeout(&value), Ok(Duration::from_millis(u64::MAX)));
+    }
 }

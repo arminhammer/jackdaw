@@ -546,12 +546,14 @@ impl EngineBuilder {
             limits.check(task)?;
         }
 
-        let persistence = self.persistence.unwrap_or_else(|| {
-            Arc::new(InMemoryPersistence::new()) as Arc<dyn PersistenceProvider>
-        });
+        let persistence = self
+            .persistence
+            .unwrap_or_else(|| -> Arc<dyn PersistenceProvider> {
+                Arc::new(InMemoryPersistence::new())
+            });
         let cache = self
             .cache
-            .unwrap_or_else(|| Arc::new(InMemoryCache::new()) as Arc<dyn CacheProvider>);
+            .unwrap_or_else(|| -> Arc<dyn CacheProvider> { Arc::new(InMemoryCache::new()) });
 
         let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         // Chosen here, as the YAML interpreter's store checks its writes against the leases it names.
@@ -592,13 +594,13 @@ impl EngineBuilder {
                 .tasks
                 .iter()
                 .map(|(name, task)| {
-                    (
-                        (*name).to_string(),
-                        Box::new(NativeExecutor {
+                    ((*name).to_string(), {
+                        let executor: Box<dyn Executor> = Box::new(NativeExecutor {
                             task: task.clone(),
                             limits: Arc::clone(&limits),
-                        }) as Box<dyn Executor>,
-                    )
+                        });
+                        executor
+                    })
                 })
                 .collect();
             for (name, executor) in &registry.executors {
@@ -1491,14 +1493,14 @@ impl Engine {
         let mut counts: std::collections::BTreeMap<(String, &str), RunCount> =
             std::collections::BTreeMap::new();
         for info in self.scan(filter).await? {
-            counts
+            let run_count = counts
                 .entry((info.workflow.key(), info.status.name()))
                 .or_insert_with(|| RunCount {
                     workflow: info.workflow.clone(),
                     status: info.status,
                     count: 0,
-                })
-                .count += 1;
+                });
+            run_count.count = run_count.count.saturating_add(1);
         }
         Ok(counts.into_values().collect())
     }

@@ -89,7 +89,7 @@ fn render(f: &Fields) {
         "script_line" => {
             let color = usize::try_from(f.int("index"))
                 .ok()
-                .and_then(|index| TASK_COLORS.get(index % TASK_COLORS.len()))
+                .and_then(|index| TASK_COLORS.get(index.checked_rem(TASK_COLORS.len())?))
                 .copied()
                 .unwrap_or(Color::Cyan);
             let stream = f.str("stream");

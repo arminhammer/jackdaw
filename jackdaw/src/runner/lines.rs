@@ -110,13 +110,13 @@ impl<W: Write + Send> Lines<W> {
                 replayed: true,
                 ..
             } => {
-                self.done += 1;
+                self.done = self.done.saturating_add(1);
                 self.line(&format!("{task_name} replayed{}", self.place()));
             }
             Event::TaskCompleted {
                 task_name, result, ..
             } => {
-                self.done += 1;
+                self.done = self.done.saturating_add(1);
                 let described = self
                     .describe
                     .as_ref()

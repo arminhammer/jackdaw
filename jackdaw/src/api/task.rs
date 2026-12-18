@@ -352,7 +352,9 @@ impl TaskContext {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
             }
-            heartbeat.beats.send_modify(|count| *count += 1);
+            heartbeat
+                .beats
+                .send_modify(|count| *count = count.saturating_add(1));
         }
     }
 

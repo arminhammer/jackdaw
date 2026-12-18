@@ -35,7 +35,7 @@ pub async fn exec_fork_task(
                     Ok::<_, Error>((branch_name, result))
                 });
                 branch_futures.push(future);
-                branch_index += 1;
+                branch_index = branch_index.saturating_add(1);
             }
         }
 
@@ -71,7 +71,7 @@ pub async fn exec_fork_task(
                     Ok::<_, Error>((branch_name, result))
                 };
                 branch_futures.push(future);
-                branch_index += 1;
+                branch_index = branch_index.saturating_add(1);
             }
         }
 

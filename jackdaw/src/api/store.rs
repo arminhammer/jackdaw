@@ -68,11 +68,11 @@ impl Redb {
 #[cfg(feature = "redb")]
 impl Store for Redb {
     fn persistence(&self) -> Arc<dyn PersistenceProvider> {
-        Arc::clone(&self.persistence) as Arc<dyn PersistenceProvider>
+        self.persistence.clone()
     }
 
     fn cache(&self) -> Arc<dyn CacheProvider> {
-        Arc::clone(&self.cache) as Arc<dyn CacheProvider>
+        self.cache.clone()
     }
 }
 
@@ -126,11 +126,11 @@ impl Sqlite {
 #[cfg(feature = "sqlite")]
 impl Store for Sqlite {
     fn persistence(&self) -> Arc<dyn PersistenceProvider> {
-        Arc::clone(&self.persistence) as Arc<dyn PersistenceProvider>
+        self.persistence.clone()
     }
 
     fn cache(&self) -> Arc<dyn CacheProvider> {
-        Arc::clone(&self.cache) as Arc<dyn CacheProvider>
+        self.cache.clone()
     }
 }
 
@@ -172,10 +172,10 @@ impl Postgres {
 #[cfg(feature = "postgres")]
 impl Store for Postgres {
     fn persistence(&self) -> Arc<dyn PersistenceProvider> {
-        Arc::clone(&self.persistence) as Arc<dyn PersistenceProvider>
+        self.persistence.clone()
     }
 
     fn cache(&self) -> Arc<dyn CacheProvider> {
-        Arc::clone(&self.cache) as Arc<dyn CacheProvider>
+        self.cache.clone()
     }
 }

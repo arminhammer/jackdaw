@@ -78,12 +78,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
 #[cfg_attr(not(feature = "yaml"), allow(dead_code))]
 pub(crate) async fn bind(addr: std::net::SocketAddr) -> Result<tokio::net::TcpListener> {
-    let mut attempts = 0;
+    let mut attempts: u32 = 0;
     loop {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => return Ok(listener),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempts < 50 => {
-                attempts += 1;
+                attempts = attempts.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             Err(e) => {

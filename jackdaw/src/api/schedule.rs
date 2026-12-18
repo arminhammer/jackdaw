@@ -60,7 +60,7 @@ pub struct Cron {
 }
 
 fn parse_field(field: &str, min: u32, max: u32, what: &str) -> Result<(Vec<bool>, bool), Error> {
-    let mut allowed = vec![false; usize::try_from(max + 1).unwrap_or(0)];
+    let mut allowed = vec![false; usize::try_from(max.saturating_add(1)).unwrap_or(0)];
     let invalid = || Error::invalid(format!("invalid cron {what} field `{field}`"));
     for part in field.split(',') {
         let (range, step) = match part.split_once('/') {
@@ -89,7 +89,10 @@ fn parse_field(field: &str, min: u32, max: u32, what: &str) -> Result<(Vec<bool>
             if let Some(slot) = allowed.get_mut(usize::try_from(value).unwrap_or(usize::MAX)) {
                 *slot = true;
             }
-            value += step;
+            let Some(next) = value.checked_add(step) else {
+                break;
+            };
+            value = next;
         }
     }
     Ok((allowed, field != "*"))
@@ -129,7 +132,13 @@ impl Cron {
     }
 
     fn day_matches(&self, at: DateTime<Utc>) -> bool {
-        let allowed = |set: &[bool], value: u32| set.get(value as usize).copied().unwrap_or(false);
+        let allowed = |set: &[bool], value: u32| {
+            usize::try_from(value)
+                .ok()
+                .and_then(|index| set.get(index))
+                .copied()
+                .unwrap_or(false)
+        };
         let month = allowed(&self.months, at.month());
         let day = allowed(&self.days, at.day());
         let weekday = allowed(&self.weekdays, at.weekday().num_days_from_sunday());
@@ -145,22 +154,34 @@ impl Cron {
     /// The first time strictly after `after` that matches.
     #[must_use]
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let allowed = |set: &[bool], value: u32| set.get(value as usize).copied().unwrap_or(false);
-        let mut at = after.with_second(0)?.with_nanosecond(0)? + ChronoDuration::minutes(1);
-        let limit = after + ChronoDuration::days(366 * 5);
+        let allowed = |set: &[bool], value: u32| {
+            usize::try_from(value)
+                .ok()
+                .and_then(|index| set.get(index))
+                .copied()
+                .unwrap_or(false)
+        };
+        let mut at = after
+            .with_second(0)?
+            .with_nanosecond(0)?
+            .checked_add_signed(ChronoDuration::minutes(1))?;
+        let limit = after.checked_add_signed(ChronoDuration::try_days(366 * 5)?)?;
         while at <= limit {
             if !self.day_matches(at) {
-                at = (at + ChronoDuration::days(1))
+                at = at
+                    .checked_add_signed(ChronoDuration::days(1))?
                     .with_hour(0)?
                     .with_minute(0)?;
                 continue;
             }
             if !allowed(&self.hours, at.hour()) {
-                at = (at + ChronoDuration::hours(1)).with_minute(0)?;
+                at = at
+                    .checked_add_signed(ChronoDuration::hours(1))?
+                    .with_minute(0)?;
                 continue;
             }
             if !allowed(&self.minutes, at.minute()) {
-                at += ChronoDuration::minutes(1);
+                at = at.checked_add_signed(ChronoDuration::minutes(1))?;
                 continue;
             }
             return Some(at);
@@ -448,7 +469,11 @@ impl Schedule {
         at: DateTime<Utc>,
         state: &mut ScheduleState,
     ) -> Result<(), Error> {
-        let lag = (engine.shared().clock.now() - at)
+        let lag = engine
+            .shared()
+            .clock
+            .now()
+            .signed_duration_since(at)
             .to_std()
             .unwrap_or_default();
         let span = super::observe::schedule_span(&self.name, at, lag);
@@ -590,5 +615,17 @@ pub(crate) async fn drive(schedule: Schedule, shared: std::sync::Weak<super::run
     let name = schedule.name.clone();
     if let Err(error) = schedule.run(shared).await {
         tracing::error!(schedule = %name, %error, "a schedule stopped");
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::parse_field;
+
+    #[test]
+    fn a_step_longer_than_the_range_allows_only_its_start() {
+        let (allowed, _) = parse_field("2-5/4294967295", 0, 59, "minute").unwrap();
+        let minutes: Vec<usize> = (0..allowed.len()).filter(|&m| allowed[m]).collect();
+        assert_eq!(minutes, [2]);
     }
 }

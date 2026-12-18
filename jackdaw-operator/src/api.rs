@@ -336,8 +336,9 @@ impl Resource {
             Some(run) => (
                 format!("{}/{}", run.workflow.namespace, run.workflow.name),
                 phase(&run.status),
-                run.started_at
-                    .map_or_else(String::new, |started| age(now - started)),
+                run.started_at.map_or_else(String::new, |started| {
+                    age(now.signed_duration_since(started))
+                }),
             ),
             None => (String::new(), "Deleted", String::new()),
         };
@@ -874,7 +875,7 @@ impl Watch {
                     self.revision = page.revision;
                     self.queue(page.changes);
                     if idle {
-                        let wake = tokio::time::Instant::now() + self.api.options.poll;
+                        let wake = from_now(self.api.options.poll);
                         tokio::time::sleep_until(wake.min(self.deadline)).await;
                     }
                 }
@@ -929,7 +930,7 @@ async fn watch(
         as_table,
         revision: from.unwrap_or(current),
         queued: VecDeque::new(),
-        deadline: tokio::time::Instant::now() + timeout,
+        deadline: from_now(timeout),
         failed: false,
     };
     // Without a revision to start from, the watch begins with what exists.
@@ -949,4 +950,13 @@ async fn watch(
         Body::from_stream(stream),
     )
         .into_response())
+}
+
+/// `duration` from now. A client can ask for more than the clock counts, which stands for a day.
+fn from_now(duration: Duration) -> tokio::time::Instant {
+    const DAY: Duration = Duration::from_secs(86_400);
+    let now = tokio::time::Instant::now();
+    now.checked_add(duration)
+        .or_else(|| now.checked_add(DAY))
+        .unwrap_or(now)
 }

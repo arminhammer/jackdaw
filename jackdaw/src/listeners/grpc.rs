@@ -251,7 +251,7 @@ impl http_body::Body for GrpcErrorBody {
             let mut trailers = http::HeaderMap::new();
             trailers.insert(
                 "grpc-status",
-                (self.status_code as i32)
+                i32::from(self.status_code)
                     .to_string()
                     .parse()
                     .unwrap_or_else(|_| http::HeaderValue::from_static("13")),
@@ -531,13 +531,23 @@ impl TowerService<http::Request<BoxBody>> for MultiMethodServiceWrapper {
             }
 
             // Handle the request
-            match inner.handle_request(method_name, request_bytes).await {
-                Ok(response_bytes) => {
+            let answered = inner
+                .handle_request(method_name, request_bytes)
+                .await
+                .and_then(|bytes| match u32::try_from(bytes.len()) {
+                    Ok(length) => Ok((length, bytes)),
+                    Err(_) => Err(tonic::Status::resource_exhausted(
+                        "the response is too large for one gRPC message",
+                    )),
+                });
+            match answered {
+                Ok((length, response_bytes)) => {
                     // gRPC requires a 5-byte frame header: [compressed flag (1 byte)][message length (4 bytes)]
                     // Add the frame header to the response
-                    let mut framed_response = Vec::with_capacity(5 + response_bytes.len());
+                    let mut framed_response =
+                        Vec::with_capacity(response_bytes.len().saturating_add(5));
                     framed_response.push(0); // No compression
-                    framed_response.extend_from_slice(&(response_bytes.len() as u32).to_be_bytes());
+                    framed_response.extend_from_slice(&length.to_be_bytes());
                     framed_response.extend_from_slice(&response_bytes);
 
                     // Create body with trailers support

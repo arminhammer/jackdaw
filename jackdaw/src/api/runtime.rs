@@ -613,7 +613,7 @@ impl Journal {
     }
 
     fn next_order(&mut self) -> u64 {
-        self.history += 1;
+        self.history = self.history.saturating_add(1);
         self.history
     }
 
@@ -623,7 +623,11 @@ impl Journal {
         record.order = self.next_order();
         let key = match mode {
             ReplayMode::Strict => seq,
-            ReplayMode::Lenient => self.steps.keys().next_back().map_or(0, |last| last + 1),
+            ReplayMode::Lenient => self
+                .steps
+                .keys()
+                .next_back()
+                .map_or(0, |last| last.saturating_add(1)),
         };
         self.steps.insert(key, record.clone());
         LogEntry::Step { key, record }
@@ -695,7 +699,7 @@ impl Journal {
             let entry: LogEntry = serde_json::from_value(body).map_err(|e| {
                 Error::Engine(format!("journal record {position} cannot be read: {e}"))
             })?;
-            self.log_next = self.log_next.max(position + 1);
+            self.log_next = self.log_next.max(position.saturating_add(1));
             match entry {
                 LogEntry::Step { key, record } => {
                     self.history = self.history.max(record.order);
@@ -904,7 +908,7 @@ pub(crate) async fn tend_leases(shared: Weak<Shared>) {
         // long enough, and another engine takes the instances over.
         let overslept = asleep.elapsed().saturating_sub(poll);
         super::observe::lease_tended(overslept);
-        if overslept > ttl / 4 {
+        if overslept > ttl.checked_div(4).unwrap_or_default() {
             tracing::warn!(
                 engine = %owner,
                 late_ms = u64::try_from(overslept.as_millis()).unwrap_or(u64::MAX),
@@ -925,7 +929,7 @@ pub(crate) async fn tend_leases(shared: Weak<Shared>) {
             }
             Err(error) => tracing::warn!(%error, "messages from other engines could not be read"),
         }
-        if renewed.elapsed() >= ttl / 3 {
+        if renewed.elapsed() >= ttl.checked_div(3).unwrap_or_default() {
             shared.renew_leases().await;
             renewed = std::time::Instant::now();
         }
@@ -1024,7 +1028,7 @@ impl Shared {
         clock: SharedClock,
         codec: Option<Arc<dyn super::codec::PayloadCodec>>,
     ) -> Self {
-        let store_address = Arc::as_ptr(&persistence).cast::<()>() as usize;
+        let store_address = Arc::as_ptr(&persistence).cast::<()>().addr();
         Self {
             persistence: super::observe::traced_store(persistence, false),
             store_address,
@@ -1155,7 +1159,7 @@ impl Shared {
                 }
                 let result = match self.take_lease(&core.id).await {
                     Ok(None) => {
-                        held += 1;
+                        held = held.saturating_add(1);
                         "renewed"
                     }
                     Ok(Some((holder, _))) => {
@@ -1190,7 +1194,7 @@ impl Shared {
                 true
             }
             Some(n) => {
-                *n -= 1;
+                *n = n.saturating_sub(1);
                 false
             }
             None => false,
@@ -1326,7 +1330,7 @@ impl Shared {
                     doomed.push(core.id.clone());
                 }
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
         for core in targets {
             if doomed.contains(&core.id) {
@@ -2153,7 +2157,7 @@ impl InstanceCore {
         let (result, _) = watch::channel(None);
         let boundary = journal.steps.len();
         let clock = shared.upgrade().map_or_else(
-            || Arc::new(super::clock::SystemClock) as SharedClock,
+            || -> SharedClock { Arc::new(super::clock::SystemClock) },
             |shared| Arc::clone(&shared.clock),
         );
         let pending = journal
@@ -2275,7 +2279,7 @@ impl InstanceCore {
                 .entry((kind.to_string(), name.clone()))
                 .or_insert(0);
             let ordinal = *count;
-            *count += 1;
+            *count = count.saturating_add(1);
             ordinal
         };
         StepSpec {
@@ -2513,7 +2517,7 @@ impl InstanceCore {
                 })?;
                 let body = super::codec::encode(codec, &body)?;
                 records.push((journal.log_next, body));
-                journal.log_next += 1;
+                journal.log_next = journal.log_next.saturating_add(1);
             }
             journal.logged = true;
             (journal.header(), records)
@@ -2541,8 +2545,9 @@ impl InstanceCore {
             return Err(self.lost_error());
         }
         let now = self.clock.now();
-        let fresh_enough = lock(&self.lease_until)
-            .is_some_and(|until| until > super::clock::after(now, leasing.ttl / 2));
+        let fresh_enough = lock(&self.lease_until).is_some_and(|until| {
+            until > super::clock::after(now, leasing.ttl.checked_div(2).unwrap_or_default())
+        });
         if fresh_enough {
             return Ok(());
         }
@@ -2803,7 +2808,7 @@ impl InstanceCore {
     async fn begin_next_run(&self, input: Value) -> Result<(), Error> {
         let run = {
             let mut journal = lock(&self.journal);
-            journal.run = journal.run.max(1) + 1;
+            journal.run = journal.run.max(1).saturating_add(1);
             journal.steps.clear();
             journal.signals.clear();
             journal.patches.clear();
@@ -3350,7 +3355,7 @@ impl InstanceCore {
                         .get(&spec.name)
                         .and_then(|queue| queue.get(*claimed))
                     {
-                        *claimed += 1;
+                        *claimed = claimed.saturating_add(1);
                         return Ok(Outcome::Ok(payload.clone()));
                     }
                 }
@@ -3461,7 +3466,7 @@ impl InstanceCore {
                     super::clock::sleep(self.clock.as_ref(), delay)
                         .instrument(super::observe::backoff_span(name, attempt, delay))
                         .await;
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                 }
                 Err(error) => break Outcome::Fault(*error.fault),
             }
