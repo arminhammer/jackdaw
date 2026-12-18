@@ -415,3 +415,20 @@ async fn yaml_started_each_tick(world: &mut LibWorld) {
         .expect("the history");
     assert!(next.is_empty(), "a tick fired early: {next:?}");
 }
+
+#[when(regex = r#"^I make a schedule with cron "(.+)"$"#)]
+fn make_schedule(world: &mut LibWorld, cron: String) {
+    let made = Schedule::cron("made", &cron, ReportWorkflow::run, "made".to_string());
+    world.build_error = made.err().map(|e| e.to_string());
+}
+
+#[then(regex = r#"^the schedule is refused with "(.+)"$"#)]
+fn schedule_refused(world: &mut LibWorld, message: String) {
+    let error = world.build_error.clone().expect("the schedule was refused");
+    assert!(error.contains(&message), "{error}");
+}
+
+#[then("the schedule is accepted")]
+fn schedule_accepted(world: &mut LibWorld) {
+    assert_eq!(world.build_error, None);
+}

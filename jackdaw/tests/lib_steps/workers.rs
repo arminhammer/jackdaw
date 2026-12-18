@@ -411,3 +411,27 @@ fn not_warned(world: &mut LibWorld) {
     let warnings = late_renewals(world);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// "30 seconds", "500 milliseconds".
+fn length(text: &str) -> Duration {
+    let (count, unit) = text.split_once(' ').expect("a count and a unit");
+    let count: u64 = count.parse().expect("a count");
+    match unit.trim_end_matches('s') {
+        "second" => Duration::from_secs(count),
+        "millisecond" => Duration::from_millis(count),
+        other => panic!("no unit `{other}`"),
+    }
+}
+
+#[given(regex = r"^the engine has a lease of (.+) and looks every (.+)$")]
+fn lease_settings(world: &mut LibWorld, lease: String, poll: String) {
+    let (lease, poll) = (length(&lease), length(&poll));
+    world.extras.push(Arc::new(move |builder| {
+        builder.lease(lease).poll_interval(poll)
+    }));
+}
+
+#[when("I build the engine with those settings")]
+fn build_with_settings(world: &mut LibWorld) {
+    world.build_error = world.builder().build().err().map(|e| e.to_string());
+}

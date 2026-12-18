@@ -343,6 +343,9 @@ impl EngineBuilder {
     ///
     /// The store must support leases (all built-in stores do). Without this setting an engine assumes it is the only
     /// one on its store.
+    ///
+    /// The build fails with `Error::Invalid` if `ttl` is zero or not longer than the [`poll_interval`](Self::poll_interval):
+    /// a lease has to outlast the wait between renewals.
     #[must_use]
     pub fn lease(mut self, ttl: std::time::Duration) -> Self {
         self.lease = Some(ttl);
@@ -638,6 +641,22 @@ impl EngineBuilder {
             max_bytes: self.trace_payloads,
         };
         if let Some(ttl) = self.lease {
+            if ttl.is_zero() {
+                return Err(Error::invalid(
+                    "the lease needs a duration longer than zero",
+                ));
+            }
+            if self.poll.is_zero() {
+                return Err(Error::invalid(
+                    "the poll interval needs a duration longer than zero",
+                ));
+            }
+            if self.poll >= ttl {
+                return Err(Error::invalid(format!(
+                    "the lease has to outlast the poll interval: {ttl:?} is not longer than {:?}, so the lease would lapse between renewals",
+                    self.poll
+                )));
+            }
             if !shared.persistence.supports_leases() {
                 return Err(Error::invalid(
                     "`lease` needs a store that supports leases (all built-in stores do)",
