@@ -20,11 +20,10 @@ async fn then_workflow_faults_with_error(world: &mut CtKWorld, step: &cucumber::
 
             // Parse the actual error message (it should be a JSON string)
             // Strip any wrapping error messages to get to the JSON
-            let json_str = if let Some(start) = error_msg.find('{') {
-                &error_msg[start..]
-            } else {
-                error_msg
-            };
+            let json_str = error_msg
+                .find('{')
+                .and_then(|start| error_msg.get(start..))
+                .unwrap_or(error_msg);
 
             let actual: Value =
                 serde_json::from_str(json_str).unwrap_or_else(|e| {

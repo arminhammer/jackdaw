@@ -1,3 +1,8 @@
 too-many-arguments-threshold = 999
 too-many-lines-threshold = 200
 type-complexity-threshold = 300
+# Tests may panic. This covers `#[test]` functions and `#[cfg(test)]` modules, not helpers in `tests/`.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

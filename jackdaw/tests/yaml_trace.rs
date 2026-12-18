@@ -4,6 +4,10 @@
 //! A test binary of its own: tracing decides once per call site whether anyone listens, and other tests running
 //! YAML workflows in the same process without a subscriber made that decision race with this test's.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "`main` asserts what it shows, and returns `Result` to use `?`"
+)]
 use jackdaw::prelude::*;
 use serde_json::{Value, json};
 use std::sync::Arc;

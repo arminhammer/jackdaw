@@ -188,7 +188,14 @@ impl VisualizationProvider for GraphvizProvider {
         // Generate DOT source
         let dot_source = self.generate_source(workflow, execution_state)?;
 
-        if format == DiagramFormat::Ascii {
+        // Graphviz draws the image formats. ASCII art goes through graph-easy, and has no flag of its own.
+        let format_flag = match format {
+            DiagramFormat::Svg => Some("svg"),
+            DiagramFormat::Png => Some("png"),
+            DiagramFormat::Pdf => Some("pdf"),
+            DiagramFormat::Ascii => None,
+        };
+        let Some(format_flag) = format_flag else {
             // Check for graph-easy
             let graph_easy_available = Command::new("graph-easy")
                 .arg("--version")
@@ -246,48 +253,39 @@ impl VisualizationProvider for GraphvizProvider {
                 // Print to stdout
                 print!("{ascii_art}");
             }
-        } else {
-            // SVG, PNG, PDF
-            let output_path =
-                output_path.ok_or_else(|| OutputPathRequiredSnafu { format }.build())?;
+            return Ok(());
+        };
 
-            let format_flag = match format {
-                DiagramFormat::Svg => "svg",
-                DiagramFormat::Png => "png",
-                DiagramFormat::Pdf => "pdf",
-                DiagramFormat::Ascii => unreachable!(),
-            };
+        let output_path = output_path.ok_or_else(|| OutputPathRequiredSnafu { format }.build())?;
 
-            let mut cmd = Command::new(&self.dot_path)
-                .arg(format!("-T{format_flag}"))
-                .arg("-o")
-                .arg(output_path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context(SpawnFailedSnafu { command: "dot" })?;
+        let mut cmd = Command::new(&self.dot_path)
+            .arg(format!("-T{format_flag}"))
+            .arg("-o")
+            .arg(output_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context(SpawnFailedSnafu { command: "dot" })?;
 
-            cmd.stdin
-                .as_mut()
-                .ok_or(StdinFailedSnafu.build())?
-                .write_all(dot_source.as_bytes())
-                .context(WriteStdinFailedSnafu)?;
+        cmd.stdin
+            .as_mut()
+            .ok_or(StdinFailedSnafu.build())?
+            .write_all(dot_source.as_bytes())
+            .context(WriteStdinFailedSnafu)?;
 
-            let output = cmd
-                .wait_with_output()
-                .context(WaitFailedSnafu { command: "dot" })?;
+        let output = cmd
+            .wait_with_output()
+            .context(WaitFailedSnafu { command: "dot" })?;
 
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return CommandFailedSnafu {
-                    command: "dot".to_string(),
-                    stderr: stderr.to_string(),
-                }
-                .fail();
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return CommandFailedSnafu {
+                command: "dot".to_string(),
+                stderr: stderr.to_string(),
             }
+            .fail();
         }
-
         Ok(())
     }
 
