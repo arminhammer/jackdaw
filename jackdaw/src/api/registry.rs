@@ -156,7 +156,10 @@ impl Shared {
             else {
                 continue;
             };
-            let age = (now - info.heartbeat_at).to_std().unwrap_or_default();
+            let age = now
+                .signed_duration_since(info.heartbeat_at)
+                .to_std()
+                .unwrap_or_default();
             if age <= LIVE_FOR {
                 workers.push(info);
             }
@@ -173,7 +176,7 @@ pub(crate) fn catalog(workers: &[WorkerInfo]) -> Vec<WorkflowCatalogEntry> {
         for description in &worker.workflows {
             by_key
                 .entry(description.id.key())
-                .and_modify(|entry| entry.workers += 1)
+                .and_modify(|entry| entry.workers = entry.workers.saturating_add(1))
                 .or_insert_with(|| WorkflowCatalogEntry {
                     description: description.clone(),
                     workers: 1,

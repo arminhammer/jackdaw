@@ -42,6 +42,7 @@ fn has_tag(tags: &[String], tag: &str) -> bool {
 fn skipped(tags: &[String]) -> bool {
     has_tag(tags, "todo")
         || has_tag(tags, "external")
+        || (has_tag(tags, "performance") && std::env::var_os("JACKDAW_PERFORMANCE").is_none())
         || (has_tag(tags, "docker") && !docker())
         || (has_tag(tags, "wasm") && !lib_steps::wasm::available())
         || (has_tag(tags, "postgres") && std::env::var_os("DATABASE_URL").is_none())
@@ -149,7 +150,7 @@ async fn main() {
                 }
             })
         })
-        .filter_run("tests/lib", |feature, rule, scenario| {
+        .filter_run_and_exit("tests/lib", |feature, rule, scenario| {
             !(skipped(&feature.tags)
                 || rule.is_some_and(|r| skipped(&r.tags))
                 || skipped(&scenario.tags))

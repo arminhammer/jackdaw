@@ -3,6 +3,10 @@
 //! ```text
 //! cargo run -p jackdaw-wf --example yaml_interop
 //! ```
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "`main` asserts what it shows, and returns `Result` to use `?`"
+)]
 use jackdaw::config::Layers;
 use jackdaw::prelude::*;
 use serde::{Deserialize, Serialize};

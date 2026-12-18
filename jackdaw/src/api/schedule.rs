@@ -50,17 +50,47 @@ use tracing::Instrument;
 /// with both 0 and 7 meaning Sunday. As in classic cron, when both day fields are restricted a day matches either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {
-    minutes: Vec<bool>,
-    hours: Vec<bool>,
-    days: Vec<bool>,
-    months: Vec<bool>,
-    weekdays: Vec<bool>,
-    days_restricted: bool,
-    weekdays_restricted: bool,
+    minutes: Allowed,
+    hours: Allowed,
+    months: Allowed,
+    days: Days,
 }
 
-fn parse_field(field: &str, min: u32, max: u32, what: &str) -> Result<(Vec<bool>, bool), Error> {
-    let mut allowed = vec![false; usize::try_from(max + 1).unwrap_or(0)];
+/// The values a cron field allows: a bit for each of 0 to 63, which covers every field. A value is only ever added
+/// after the field's range has been checked, and anything outside the set is simply not in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Allowed(u64);
+
+impl Allowed {
+    const NONE: Self = Self(0);
+
+    fn bit(value: u32) -> Option<u64> {
+        1u64.checked_shl(value)
+    }
+
+    fn insert(&mut self, value: u32) {
+        if let Some(bit) = Self::bit(value) {
+            self.0 |= bit;
+        }
+    }
+
+    fn contains(self, value: u32) -> bool {
+        Self::bit(value).is_some_and(|bit| self.0 & bit != 0)
+    }
+}
+
+/// Which days a cron expression runs on. As in classic cron, when both the day of the month and the day of the week
+/// are restricted, a day that matches either counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Days {
+    Every,
+    OfMonth(Allowed),
+    OfWeek(Allowed),
+    Either { of_month: Allowed, of_week: Allowed },
+}
+
+fn parse_field(field: &str, min: u32, max: u32, what: &str) -> Result<(Allowed, bool), Error> {
+    let mut allowed = Allowed::NONE;
     let invalid = || Error::invalid(format!("invalid cron {what} field `{field}`"));
     for part in field.split(',') {
         let (range, step) = match part.split_once('/') {
@@ -86,20 +116,30 @@ fn parse_field(field: &str, min: u32, max: u32, what: &str) -> Result<(Vec<bool>
         }
         let mut value = start;
         while value <= end {
-            if let Some(slot) = allowed.get_mut(usize::try_from(value).unwrap_or(usize::MAX)) {
-                *slot = true;
-            }
-            value += step;
+            allowed.insert(value);
+            let Some(next) = value.checked_add(step) else {
+                break;
+            };
+            value = next;
         }
     }
     Ok((allowed, field != "*"))
+}
+
+/// The most days month `month` (1 to 12) can have, counting February's leap day.
+fn days_in(month: u32) -> u32 {
+    match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 impl Cron {
     /// Parses `expression`.
     ///
     /// # Errors
-    /// `Error::Invalid` naming the field that does not parse.
+    /// `Error::Invalid` naming the field that does not parse, or the day that no allowed month has.
     pub fn parse(expression: &str) -> Result<Self, Error> {
         let fields: Vec<&str> = expression.split_whitespace().collect();
         let [minute, hour, day, month, weekday] = fields.as_slice() else {
@@ -109,58 +149,71 @@ impl Cron {
         };
         let (minutes, _) = parse_field(minute, 0, 59, "minute")?;
         let (hours, _) = parse_field(hour, 0, 23, "hour")?;
-        let (days, days_restricted) = parse_field(day, 1, 31, "day-of-month")?;
+        let (of_month, month_restricted) = parse_field(day, 1, 31, "day-of-month")?;
         let (months, _) = parse_field(month, 1, 12, "month")?;
-        let (mut weekdays, weekdays_restricted) = parse_field(weekday, 0, 7, "day-of-week")?;
-        if weekdays.get(7).copied().unwrap_or(false)
-            && let Some(sunday) = weekdays.get_mut(0)
+        let (mut of_week, week_restricted) = parse_field(weekday, 0, 7, "day-of-week")?;
+        if of_week.contains(7) {
+            of_week.insert(0);
+        }
+        let days = match (month_restricted, week_restricted) {
+            (true, true) => Days::Either { of_month, of_week },
+            (true, false) => Days::OfMonth(of_month),
+            (false, true) => Days::OfWeek(of_week),
+            (false, false) => Days::Every,
+        };
+        // A day that no allowed month has never comes, and a schedule that never fires is a mistake.
+        if let Days::OfMonth(of_month) = days
+            && !(1..=12)
+                .any(|m| months.contains(m) && (1..=days_in(m)).any(|d| of_month.contains(d)))
         {
-            *sunday = true;
+            return Err(Error::invalid(format!(
+                "invalid cron expression `{expression}`: no month of `{month}` has a day of `{day}`"
+            )));
         }
         Ok(Self {
             minutes,
             hours,
-            days,
             months,
-            weekdays,
-            days_restricted,
-            weekdays_restricted,
+            days,
         })
     }
 
     fn day_matches(&self, at: DateTime<Utc>) -> bool {
-        let allowed = |set: &[bool], value: u32| set.get(value as usize).copied().unwrap_or(false);
-        let month = allowed(&self.months, at.month());
-        let day = allowed(&self.days, at.day());
-        let weekday = allowed(&self.weekdays, at.weekday().num_days_from_sunday());
-        let day_ok = match (self.days_restricted, self.weekdays_restricted) {
-            (true, true) => day || weekday,
-            (true, false) => day,
-            (false, true) => weekday,
-            (false, false) => true,
+        let day = |set: Allowed| set.contains(at.day());
+        let weekday = |set: Allowed| set.contains(at.weekday().num_days_from_sunday());
+        let day_ok = match self.days {
+            Days::Every => true,
+            Days::OfMonth(of_month) => day(of_month),
+            Days::OfWeek(of_week) => weekday(of_week),
+            Days::Either { of_month, of_week } => day(of_month) || weekday(of_week),
         };
-        month && day_ok
+        self.months.contains(at.month()) && day_ok
     }
 
     /// The first time strictly after `after` that matches.
     #[must_use]
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let allowed = |set: &[bool], value: u32| set.get(value as usize).copied().unwrap_or(false);
-        let mut at = after.with_second(0)?.with_nanosecond(0)? + ChronoDuration::minutes(1);
-        let limit = after + ChronoDuration::days(366 * 5);
+        let mut at = after
+            .with_second(0)?
+            .with_nanosecond(0)?
+            .checked_add_signed(ChronoDuration::minutes(1))?;
+        let limit = after.checked_add_signed(ChronoDuration::try_days(366 * 5)?)?;
         while at <= limit {
             if !self.day_matches(at) {
-                at = (at + ChronoDuration::days(1))
+                at = at
+                    .checked_add_signed(ChronoDuration::days(1))?
                     .with_hour(0)?
                     .with_minute(0)?;
                 continue;
             }
-            if !allowed(&self.hours, at.hour()) {
-                at = (at + ChronoDuration::hours(1)).with_minute(0)?;
+            if !self.hours.contains(at.hour()) {
+                at = at
+                    .checked_add_signed(ChronoDuration::hours(1))?
+                    .with_minute(0)?;
                 continue;
             }
-            if !allowed(&self.minutes, at.minute()) {
-                at += ChronoDuration::minutes(1);
+            if !self.minutes.contains(at.minute()) {
+                at = at.checked_add_signed(ChronoDuration::minutes(1))?;
                 continue;
             }
             return Some(at);
@@ -448,7 +501,11 @@ impl Schedule {
         at: DateTime<Utc>,
         state: &mut ScheduleState,
     ) -> Result<(), Error> {
-        let lag = (engine.shared().clock.now() - at)
+        let lag = engine
+            .shared()
+            .clock
+            .now()
+            .signed_duration_since(at)
             .to_std()
             .unwrap_or_default();
         let span = super::observe::schedule_span(&self.name, at, lag);
@@ -590,5 +647,17 @@ pub(crate) async fn drive(schedule: Schedule, shared: std::sync::Weak<super::run
     let name = schedule.name.clone();
     if let Err(error) = schedule.run(shared).await {
         tracing::error!(schedule = %name, %error, "a schedule stopped");
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::parse_field;
+
+    #[test]
+    fn a_step_longer_than_the_range_allows_only_its_start() {
+        let (allowed, _) = parse_field("2-5/4294967295", 0, 59, "minute").unwrap();
+        let minutes: Vec<u32> = (0..60).filter(|&m| allowed.contains(m)).collect();
+        assert_eq!(minutes, [2]);
     }
 }

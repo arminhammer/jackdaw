@@ -591,42 +591,64 @@ fn dynamic_message_to_json(msg: &prost_reflect::DynamicMessage) -> serde_json::V
     serde_json::Value::Object(json_map)
 }
 
-/// Convert JSON to a prost-reflect ``DynamicMessage`` using a message descriptor
-#[allow(clippy::cast_possible_truncation)]
+/// Convert JSON to a prost-reflect ``DynamicMessage`` using a message descriptor. A value that does not fit the
+/// declared type of its field is left out, with a warning: `set_field` would panic on it.
 #[cfg(feature = "grpc-listener")]
 fn json_to_dynamic_message(
     json: &serde_json::Value,
     descriptor: &prost_reflect::MessageDescriptor,
 ) -> prost_reflect::DynamicMessage {
-    use prost_reflect::{DynamicMessage, Value};
-
-    let mut msg = DynamicMessage::new(descriptor.clone());
+    let mut msg = prost_reflect::DynamicMessage::new(descriptor.clone());
 
     if let serde_json::Value::Object(map) = json {
         for (key, value) in map {
-            if let Some(field) = descriptor.get_field_by_name(key) {
-                let field_value = match value {
-                    serde_json::Value::Number(n) => {
-                        if let Some(i) = n.as_i64() {
-                            Value::I32(i as i32)
-                        } else if let Some(f) = n.as_f64() {
-                            Value::F64(f)
-                        } else {
-                            continue;
-                        }
-                    }
-                    serde_json::Value::String(s) => Value::String(s.clone()),
-                    serde_json::Value::Bool(b) => Value::Bool(*b),
-                    serde_json::Value::Null
-                    | serde_json::Value::Array(_)
-                    | serde_json::Value::Object(_) => continue,
-                };
-                msg.set_field(&field, field_value);
+            if value.is_null() {
+                continue;
+            }
+            let Some(field) = descriptor.get_field_by_name(key) else {
+                continue;
+            };
+            let set = field_value(&field.kind(), value)
+                .is_some_and(|value| msg.try_set_field(&field, value).is_ok());
+            if !set {
+                tracing::warn!(
+                    field = field.full_name(),
+                    "a gRPC response value does not fit its field, and was left out"
+                );
             }
         }
     }
 
     msg
+}
+
+/// `value` as the protobuf type `kind`, if it is one.
+#[cfg(feature = "grpc-listener")]
+fn field_value(
+    kind: &prost_reflect::Kind,
+    value: &serde_json::Value,
+) -> Option<prost_reflect::Value> {
+    use prost_reflect::{Kind, Value};
+
+    match kind {
+        Kind::Int32 | Kind::Sint32 | Kind::Sfixed32 => {
+            i32::try_from(value.as_i64()?).ok().map(Value::I32)
+        }
+        Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 => value.as_i64().map(Value::I64),
+        Kind::Uint32 | Kind::Fixed32 => u32::try_from(value.as_u64()?).ok().map(Value::U32),
+        Kind::Uint64 | Kind::Fixed64 => value.as_u64().map(Value::U64),
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "a `float` field holds the nearest f32, and there is no `TryFrom` for it"
+        )]
+        Kind::Float => value.as_f64().map(|n| Value::F32(n as f32)),
+        Kind::Double => value.as_f64().map(Value::F64),
+        Kind::Bool => value.as_bool().map(Value::Bool),
+        Kind::String => value.as_str().map(|s| Value::String(s.to_string())),
+        Kind::Enum(_) => i32::try_from(value.as_i64()?).ok().map(Value::EnumNumber),
+        Kind::Bytes | Kind::Message(_) => None,
+    }
 }
 
 /// Wraps a handler with read mode transformation
@@ -704,5 +726,44 @@ fn load_openapi(path: &str) -> Option<serde_json::Value> {
             tracing::warn!(path, %error, "the OpenAPI document does not parse; requests are not checked against it");
             None
         }
+    }
+}
+
+#[cfg(all(test, feature = "grpc-listener"))]
+mod grpc_response_tests {
+    use super::json_to_dynamic_message;
+
+    #[test]
+    fn a_response_takes_each_fields_declared_type_and_leaves_out_what_does_not_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("sizes.proto"),
+            r#"syntax = "proto3";
+               message Sizes {
+                 int64 big = 1; uint32 count = 2; float ratio = 3; double exact = 4;
+                 int32 small = 5; string name = 6; repeated int32 many = 7;
+               }"#,
+        )
+        .unwrap();
+        let files = protox::compile(["sizes.proto"], [dir.path()]).unwrap();
+        let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(files).unwrap();
+        let descriptor = pool.get_message_by_name("Sizes").unwrap();
+
+        let message = json_to_dynamic_message(
+            &serde_json::json!({
+                "big": 5_000_000_000_i64, "count": 7, "ratio": 1.5, "exact": 2,
+                "small": 5_000_000_000_i64, "name": 9, "many": 1
+            }),
+            &descriptor,
+        );
+
+        let field = |name: &str| message.get_field_by_name(name).unwrap().into_owned();
+        assert_eq!(field("big").as_i64(), Some(5_000_000_000));
+        assert_eq!(field("count").as_u32(), Some(7));
+        assert_eq!(field("ratio").as_f32(), Some(1.5));
+        assert_eq!(field("exact").as_f64(), Some(2.0));
+        // Out of range and mistyped values are left at the default rather than cut down.
+        assert_eq!(field("small").as_i32(), Some(0));
+        assert_eq!(field("name").as_str(), Some(""));
     }
 }

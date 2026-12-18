@@ -73,8 +73,9 @@ impl<W: Write + Send> Lines<W> {
     }
 
     fn line(&mut self, text: &str) {
-        // A reporter that cannot write has nowhere to say so.
-        let _ = writeln!(self.out, "{text}");
+        if let Err(error) = writeln!(self.out, "{text}") {
+            tracing::debug!(%error, "progress could not be written");
+        }
     }
 }
 
@@ -89,7 +90,9 @@ impl<W: Write + Send> Reporter for Lines<W> {
             }
             Report::Event(event) => self.event(event),
             Report::Done => {
-                let _ = self.out.flush();
+                if let Err(error) = self.out.flush() {
+                    tracing::warn!(%error, "the run's output could not all be written");
+                }
             }
         }
     }
@@ -110,13 +113,13 @@ impl<W: Write + Send> Lines<W> {
                 replayed: true,
                 ..
             } => {
-                self.done += 1;
+                self.done = self.done.saturating_add(1);
                 self.line(&format!("{task_name} replayed{}", self.place()));
             }
             Event::TaskCompleted {
                 task_name, result, ..
             } => {
-                self.done += 1;
+                self.done = self.done.saturating_add(1);
                 let described = self
                     .describe
                     .as_ref()
@@ -188,10 +191,14 @@ impl<W: Write + Send> Reporter for Json<W> {
     fn report(&mut self, report: Report<'_>) {
         match report {
             Report::Event(event) => {
-                let _ = writeln!(self.out, "{}", event_json(event));
+                if let Err(error) = writeln!(self.out, "{}", event_json(event)) {
+                    tracing::debug!(%error, "an event could not be written");
+                }
             }
             Report::Done => {
-                let _ = self.out.flush();
+                if let Err(error) = self.out.flush() {
+                    tracing::warn!(%error, "the run's output could not all be written");
+                }
             }
             Report::Starting { .. }
             | Report::Resuming { .. }

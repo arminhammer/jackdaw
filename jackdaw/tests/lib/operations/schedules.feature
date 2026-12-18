@@ -65,3 +65,27 @@ Feature: Scheduled workflows
     Then no ticks fire until I resume it
     When I remove it
     Then no further ticks fire after a restart
+
+  # A day that no allowed month has can never come, and a schedule that never fires is a mistake that a build
+  # should not let through.
+  @implemented
+  Scenario Outline: A cron expression that can never fire is refused
+    When I make a schedule with cron "<cron>"
+    Then the schedule is refused with "<message>"
+
+    Examples:
+      | cron          | message                                          |
+      | 0 0 30 2 *    | no month of `2` has a day of `30`                |
+      | 0 0 31 4,6 *  | no month of `4,6` has a day of `31`              |
+      | 0 0 32 * *    | invalid cron day-of-month field `32`             |
+
+  @implemented
+  Scenario Outline: A cron expression with a day that some month has is accepted
+    When I make a schedule with cron "<cron>"
+    Then the schedule is accepted
+
+    Examples:
+      | cron          |
+      | 0 0 29 2 *    |
+      | 0 0 31 1,4 *  |
+      | 0 0 30 2 1    |

@@ -161,7 +161,7 @@ mod tests {
         let database_url = format!("postgresql://postgres:postgres@localhost:{}/test_db", port);
 
         // Retry connection with exponential backoff to ensure PostgreSQL is ready
-        let mut retries = 0;
+        let mut retries: u32 = 0;
         let max_retries = 10;
         loop {
             match PgPoolOptions::new()
@@ -175,8 +175,8 @@ mod tests {
                     break;
                 }
                 Err(e) if retries < max_retries => {
-                    retries += 1;
-                    let backoff_ms = 2u64.pow(retries) * 100; // 200ms, 400ms, 800ms, etc.
+                    retries = retries.saturating_add(1);
+                    let backoff_ms = 2u64.saturating_pow(retries).saturating_mul(100); // 200ms, 400ms, 800ms, etc.
                     eprintln!(
                         "PostgreSQL not ready yet (attempt {}/{}): {}. Retrying in {}ms...",
                         retries, max_retries, e, backoff_ms

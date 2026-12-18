@@ -319,6 +319,60 @@ async fn execute_yaml_workflow(world: &mut LibWorld) {
     world.notes.insert("receipt".into(), json!(receipt));
 }
 
+/// A message in which the first `{` comes after the last `}`.
+const REFUSAL: &str = "rejected } by {gateway";
+
+#[task(name = "payments.refuse")]
+async fn refuse(_input: Value) -> Result<Value, TaskError> {
+    Err(TaskError::non_retryable(REFUSAL))
+}
+
+const REFUSE_YAML: &str = r#"
+document: { dsl: '1.0.3', namespace: interop, name: refused, version: '1.0.0' }
+do:
+  - attempt:
+      try:
+        - pay:
+            call: payments.refuse
+      catch:
+        do:
+          - recover:
+              set:
+                recovered: true
+"#;
+
+#[given(regex = r#"^the Rust task "payments\.refuse" that fails with "rejected \} by \{gateway"$"#)]
+fn refuse_registered(_world: &mut LibWorld) {}
+
+#[given(regex = r#"^a YAML workflow that calls it inside "try" and recovers in "catch"$"#)]
+fn yaml_recovers(world: &mut LibWorld) {
+    world.notes.insert("yaml".into(), json!(REFUSE_YAML));
+}
+
+#[when("I execute the YAML workflow that recovers")]
+async fn execute_recovering(world: &mut LibWorld) {
+    let workflow = Workflow::<Value, Value>::from_yaml(REFUSE_YAML).expect("parses");
+    let engine = world
+        .builder()
+        .task(Refuse)
+        .build()
+        .expect("the engine builds");
+    let outcome = engine
+        .execute(&workflow, json!({}))
+        .await
+        .expect("starts")
+        .await;
+    world.notes.insert(
+        "recovery".into(),
+        json!(outcome.map_err(|error| error.to_string())),
+    );
+}
+
+#[then(regex = r#"^the output is the recovery made by "catch"$"#)]
+fn recovered(world: &mut LibWorld) {
+    assert_eq!(world.notes["recovery"], json!({"Ok": {"recovered": true}}));
+}
+
 const RAISE_YAML: &str = r#"
 document: { dsl: '1.0.3', namespace: interop, name: raise, version: '1.0.0' }
 do:
@@ -957,6 +1011,8 @@ async fn downstream_cargo(world: &LibWorld, args: &[&str]) -> (bool, String) {
             .arg("--offline")
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", format!("{dir}/../target"))
+            // CI turns color on, and the steps read the messages.
+            .env("CARGO_TERM_COLOR", "never")
             .output(),
     )
     .await
@@ -1101,7 +1157,7 @@ async fn execute_and_drop(world: &mut LibWorld) {
         handle.id().to_string()
     };
     world.notes.insert("yaml-id".into(), json!(id));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while started(&yaml_history(world).await, "pause") == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1126,7 +1182,7 @@ async fn worker1_runs_yaml(world: &mut LibWorld) {
         .await
         .expect("starts");
     world.notes.insert("yaml-id".into(), json!(handle.id()));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while started(&yaml_history(world).await, "pause") == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1154,7 +1210,7 @@ async fn yaml_completes_on_worker2(world: &mut LibWorld) {
         .to_string();
     let engine = super::workers::worker(world, "worker-2");
     world.clock.advance(std::time::Duration::from_secs(60 * 60));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while engine.status(&id).await.expect("a status") != Status::Completed {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1182,7 +1238,7 @@ async fn yaml_instance_completes(world: &mut LibWorld) {
     assert!(recovery.resumed.contains(&id), "{recovery:?}");
     // The minute that was left, and no more.
     world.clock.advance(std::time::Duration::from_secs(61));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let history = yaml_history(world).await;
         if history

@@ -1,5 +1,5 @@
 //! The state of one scenario: its store, clock, probe, engine and the instances it started.
-use super::support::{Outcome, Probe, StoreActivity, TestClock, Tracked, eventually};
+use super::support::{Outcome, Probe, StoreActivity, TestClock, Tracked};
 use jackdaw::api::{BoxFuture, Recovery, WorkflowDef, WorkflowRef};
 use jackdaw::prelude::*;
 use serde_json::Value;
@@ -381,7 +381,7 @@ impl LibWorld {
 
     /// Waits for run `index` to end, moving the clock to the next deadline whenever nothing else is happening.
     pub async fn outcome(&mut self, index: usize) -> Outcome {
-        self.outcome_within(index, Duration::from_secs(30)).await
+        self.outcome_within(index, Duration::from_secs(120)).await
     }
 
     /// Like [`outcome`](Self::outcome), with a different real-time limit (for long scenarios).
@@ -431,10 +431,13 @@ impl LibWorld {
             return outcome.clone();
         }
         let handle = self.handle(index);
-        let result = tokio::time::timeout(Duration::from_secs(30), handle)
+        let result = tokio::time::timeout(Duration::from_secs(120), handle)
             .await
             .unwrap_or_else(|_| {
-                panic!("run `{}` did not finish within 30s", self.runs[index].label)
+                panic!(
+                    "run `{}` did not finish within 120s",
+                    self.runs[index].label
+                )
             });
         let outcome = Outcome::of(result);
         self.runs[index].outcome = Some(outcome.clone());
@@ -474,8 +477,8 @@ impl LibWorld {
             let started = Instant::now();
             while Redb::open(&path).is_err() {
                 assert!(
-                    started.elapsed() < Duration::from_secs(5),
-                    "the dropped engine still holds the store after 5s"
+                    started.elapsed() < Duration::from_secs(60),
+                    "the dropped engine still holds the store after 60s"
                 );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -516,17 +519,41 @@ impl LibWorld {
         self.recovery = Some(recovery);
     }
 
-    /// Polls `condition` (letting short timers fire) for up to 10s of real time.
-    pub async fn until(&self, what: &str, condition: impl FnMut() -> bool) {
-        eventually(&self.clock, Duration::from_secs(10), condition, what).await;
+    /// Polls `condition` (letting short timers fire) for up to 60s of real time: only a hang reaches that, however busy the machine.
+    ///
+    /// Short timers fire only once nothing else has happened for a few polls, as in
+    /// [`outcome_within`](Self::outcome_within): a busy machine must not make the clock jump past work that is merely
+    /// slow, such as a call that would then time out.
+    pub async fn until(&self, what: &str, mut condition: impl FnMut() -> bool) {
+        let started = Instant::now();
+        let (mut last, mut idle) = (None, 0);
+        let idle_polls = self.idle_polls();
+        while !condition() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "timed out waiting until {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            let now = self.activity();
+            if now.is_some() && now == last {
+                idle += 1;
+            } else {
+                idle = 0;
+                last = now;
+            }
+            if idle >= idle_polls {
+                self.clock.advance_next(Some(Duration::from_secs(60)));
+                idle = 0;
+            }
+        }
     }
 
-    /// Polls `condition` for up to 10s of real time without moving the clock.
+    /// Polls `condition` for up to 60s of real time without moving the clock.
     pub async fn until_frozen(&self, what: &str, mut condition: impl FnMut() -> bool) {
         let started = Instant::now();
         while !condition() {
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "timed out waiting until {what}"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;

@@ -305,7 +305,7 @@ pub(crate) fn truncate(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
     }
     let mut end = max;
     while !text.is_char_boundary(end) {
-        end -= 1;
+        end = end.saturating_sub(1);
     }
     let kept = text.get(..end).unwrap_or_default();
     std::borrow::Cow::Owned(format!("{kept}… ({} bytes)", text.len()))
@@ -380,7 +380,7 @@ impl Replay {
 
     /// Notes a replayed step.
     pub(crate) fn step(&mut self, kind: &str, name: &str, outcome: &str) {
-        self.steps += 1;
+        self.steps = self.steps.saturating_add(1);
         let steps = self.steps;
         self.span.in_scope(|| {
             tracing::event!(
@@ -556,9 +556,11 @@ pub(crate) fn http_request(method: &str, url: &str) {
         Ok(mut parsed) => {
             parsed.set_query(None);
             parsed.set_fragment(None);
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            span.record("url.full", parsed.as_str());
+            let stripped = parsed.set_username("").is_ok() && parsed.set_password(None).is_ok();
+            // Both refuse a URL with no host, which cannot hold credentials; record nothing that still has any.
+            if stripped || (parsed.username().is_empty() && parsed.password().is_none()) {
+                span.record("url.full", parsed.as_str());
+            }
             if let Some(host) = parsed.host_str() {
                 span.record("server.address", host);
                 span.record("otel.name", format!("HTTP {method} {host}").as_str());
@@ -959,7 +961,11 @@ pub(crate) fn lease_renewed(result: &'static str) {
 /// How many instances this engine holds leases on.
 pub(crate) fn leases_held(count: usize) {
     #[cfg(feature = "metrics")]
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a gauge takes an f64, and nothing converts a count into one"
+    )]
     metrics::gauge!("jackdaw_leases_held").set(count as f64);
     #[cfg(not(feature = "metrics"))]
     let _ = count;
@@ -1417,7 +1423,9 @@ fn continue_trace(span: &tracing::Span, header: impl Fn(&str) -> Option<String>)
     }
     let parent =
         opentelemetry::global::get_text_map_propagator(|propagator| propagator.extract(&found));
-    let _ = span.set_parent(parent);
+    if let Err(error) = span.set_parent(parent) {
+        tracing::debug!(%error, "the trace could not be joined to its caller's");
+    }
 }
 
 #[cfg(not(feature = "otel"))]

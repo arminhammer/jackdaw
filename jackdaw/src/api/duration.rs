@@ -34,11 +34,24 @@ macro_rules! impl_duration_ext {
         impl DurationExt for $ty {
             fn millis(self) -> Duration { Duration::from_millis(u64::try_from(self).unwrap_or(0)) }
             fn secs(self) -> Duration { Duration::from_secs(u64::try_from(self).unwrap_or(0)) }
-            fn minutes(self) -> Duration { Duration::from_secs(60 * u64::try_from(self).unwrap_or(0)) }
-            fn hours(self) -> Duration { Duration::from_secs(3600 * u64::try_from(self).unwrap_or(0)) }
-            fn days(self) -> Duration { Duration::from_secs(86_400 * u64::try_from(self).unwrap_or(0)) }
+            fn minutes(self) -> Duration { Duration::from_secs(u64::try_from(self).unwrap_or(0).saturating_mul(60)) }
+            fn hours(self) -> Duration { Duration::from_secs(u64::try_from(self).unwrap_or(0).saturating_mul(3600)) }
+            fn days(self) -> Duration { Duration::from_secs(u64::try_from(self).unwrap_or(0).saturating_mul(86_400)) }
         }
     )*};
 }
 
 impl_duration_ext!(i32, i64, u32, u64, usize, u8, u16, i8, i16, isize);
+
+#[cfg(test)]
+mod tests {
+    use super::DurationExt as _;
+    use std::time::Duration;
+
+    #[test]
+    fn a_length_too_long_to_count_is_the_longest_one() {
+        for length in [u64::MAX.minutes(), u64::MAX.hours(), u64::MAX.days()] {
+            assert_eq!(length, Duration::from_secs(u64::MAX));
+        }
+    }
+}

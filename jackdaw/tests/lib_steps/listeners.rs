@@ -315,7 +315,7 @@ async fn shutdown_in_flight(world: &mut LibWorld) {
     let engine = world.engine();
     let request = tokio::spawn(post(addr, "/add", r#"{"a":2,"b":3}"#));
     // In flight: its workflow is running.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while engine
         .list(&ListFilter::new())
         .await

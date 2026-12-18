@@ -606,11 +606,14 @@ impl EventStream {
             tokio::pin!(notified);
             notified.as_mut().enable();
             if let Some(event) = self.log.get(self.cursor) {
-                self.cursor += 1;
+                self.cursor = self.cursor.saturating_add(1);
                 return Some(event);
             }
             if self.log.closed.load(Ordering::SeqCst) {
-                return self.log.get(self.cursor).inspect(|_| self.cursor += 1);
+                return self
+                    .log
+                    .get(self.cursor)
+                    .inspect(|_| self.cursor = self.cursor.saturating_add(1));
             }
             notified.await;
         }

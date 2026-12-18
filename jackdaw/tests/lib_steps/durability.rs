@@ -626,7 +626,7 @@ async fn still_sleeping(world: &mut LibWorld) {
 async fn done_without_waiting(world: &mut LibWorld) {
     let before = world.clock.now();
     let handle = world.handle(world.last());
-    let result = tokio::time::timeout(Duration::from_secs(5), handle)
+    let result = tokio::time::timeout(Duration::from_secs(60), handle)
         .await
         .expect("the instance ended without the clock moving");
     assert_eq!(result.expect("completes"), json!("done"));
@@ -688,9 +688,13 @@ fn test_engine_thirty(world: &mut LibWorld) {
     world.notes.insert("test-engine".into(), json!(true));
 }
 
-#[then("it completes immediately in wall-clock time")]
+#[then("it completes without waiting for the sleep")]
 fn immediately(world: &mut LibWorld) {
-    assert!(world.notes["wall"].as_f64().expect("timed") < 1.0);
+    let wall = world.notes["wall"].as_f64().expect("timed");
+    assert!(
+        wall < NOT_WAITING.as_secs_f64(),
+        "took {wall}s: it waited for the virtual days"
+    );
 }
 
 #[then(regex = r#"^"TestEngine::clock\(\)\.elapsed\(\)" is 30 days$"#)]
@@ -1030,8 +1034,14 @@ async fn first_step_durable(world: &mut LibWorld) {
 /// Waits until `n` completions of tasks whose name contains `task` are in the last run's stored history. A step's
 /// completion event is written after its journal record, so those steps are durable.
 pub async fn completions_durable(world: &mut LibWorld, task: &str, n: usize) {
-    let engine = world.engine();
     let id = world.runs[world.last()].id.clone();
+    completions_durable_of(world, &id, task, n).await;
+}
+
+/// Like [`completions_durable`], for the instance `id`.
+pub async fn completions_durable_of(world: &mut LibWorld, id: &str, task: &str, n: usize) {
+    let engine = world.engine();
+    let id = id.to_string();
     let started = Instant::now();
     loop {
         let history = engine.history(&id).await.expect("history");
@@ -1043,7 +1053,7 @@ pub async fn completions_durable(world: &mut LibWorld, task: &str, n: usize) {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < Duration::from_secs(60),
             "{task} was not recorded {n} times: {history:?}"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;

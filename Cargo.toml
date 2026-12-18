@@ -23,7 +23,17 @@ jackdaw = { package = "jackdaw-wf", path = "jackdaw", version = "=0.4.0" }
 jackdaw-macros = { package = "jackdaw-wf-macros", path = "jackdaw-macros", version = "=0.4.0" }
 
 [workspace.lints.clippy]
+# Nothing outside tests may panic: a release build aborts the whole process. Test code may (clippy.toml).
 indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
 fallible_impl_from = "deny"
 wildcard_enum_match_arm = "deny"
 unneeded_field_pattern = "deny"

@@ -143,7 +143,7 @@ impl PersistenceProvider for InMemoryPersistence {
         lock(&self.messages).retain(|(id, _)| id != instance_id);
         let mut feed = lock(&self.changes);
         feed.runs.remove(instance_id);
-        let revision = feed.revision + 1;
+        let revision = feed.revision.saturating_add(1);
         if let Some(change) = feed.latest.get_mut(instance_id)
             && !change.deleted
         {
@@ -167,7 +167,7 @@ impl PersistenceProvider for InMemoryPersistence {
                 ..run.clone()
             },
         );
-        feed.revision += 1;
+        feed.revision = feed.revision.saturating_add(1);
         let revision = feed.revision;
         let change = feed
             .latest
@@ -227,7 +227,8 @@ impl PersistenceProvider for InMemoryPersistence {
                     run.version.clone(),
                     run.status.clone(),
                 );
-                *counts.entry(group).or_default() += 1;
+                let count = counts.entry(group).or_default();
+                *count = count.saturating_add(1);
             }
         }
         Ok(Some(

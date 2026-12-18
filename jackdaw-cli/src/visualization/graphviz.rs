@@ -1,7 +1,6 @@
 use jackdaw::dsl::task::TaskDefinition;
 use jackdaw::dsl::workflow::WorkflowDefinition;
 use snafu::prelude::*;
-use std::fmt::Write as FmtWrite;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -43,7 +42,7 @@ impl GraphvizProvider {
         let mut dot = String::new();
 
         // Graph header
-        let _ = writeln!(&mut dot, "digraph \"{}\" {{", workflow.document.name);
+        dot.push_str(&format!("digraph \"{}\" {{\n", workflow.document.name));
         dot.push_str("  rankdir=TB;\n");
         dot.push_str("  node [shape=box, style=\"rounded,filled\", fontname=\"Helvetica\"];\n");
         dot.push_str("  edge [fontname=\"Helvetica\", fontsize=10];\n\n");
@@ -76,10 +75,9 @@ impl GraphvizProvider {
                         TaskExecutionState::NotExecuted => color, // Default
                     };
                 }
-                let _ = writeln!(
-                    &mut dot,
-                    "  \"{name}\" [label=\"{label}\", shape={shape}, fillcolor=\"{color}\"];"
-                );
+                dot.push_str(&format!(
+                    "  \"{name}\" [label=\"{label}\", shape={shape}, fillcolor=\"{color}\"];\n"
+                ));
             }
         }
 
@@ -94,19 +92,19 @@ impl GraphvizProvider {
             // Start to first task
             // Start to first task
             if let Some(first) = task_names.first() {
-                let _ = writeln!(&mut dot, "  start -> \"{first}\";");
+                dot.push_str(&format!("  start -> \"{first}\";\n"));
             }
             // Sequential flow between tasks
             // Sequential flow between tasks
             for pair in task_names.windows(2) {
                 if let [from, to] = pair {
-                    let _ = writeln!(&mut dot, "  \"{from}\" -> \"{to}\";");
+                    dot.push_str(&format!("  \"{from}\" -> \"{to}\";\n"));
                 }
             }
             // Last task to end
             // Last task to end
             if let Some(last) = task_names.last() {
-                let _ = writeln!(&mut dot, "  \"{last}\" -> end;");
+                dot.push_str(&format!("  \"{last}\" -> end;\n"));
             }
         }
 
@@ -188,7 +186,14 @@ impl VisualizationProvider for GraphvizProvider {
         // Generate DOT source
         let dot_source = self.generate_source(workflow, execution_state)?;
 
-        if format == DiagramFormat::Ascii {
+        // Graphviz draws the image formats. ASCII art goes through graph-easy, and has no flag of its own.
+        let format_flag = match format {
+            DiagramFormat::Svg => Some("svg"),
+            DiagramFormat::Png => Some("png"),
+            DiagramFormat::Pdf => Some("pdf"),
+            DiagramFormat::Ascii => None,
+        };
+        let Some(format_flag) = format_flag else {
             // Check for graph-easy
             let graph_easy_available = Command::new("graph-easy")
                 .arg("--version")
@@ -246,48 +251,39 @@ impl VisualizationProvider for GraphvizProvider {
                 // Print to stdout
                 print!("{ascii_art}");
             }
-        } else {
-            // SVG, PNG, PDF
-            let output_path =
-                output_path.ok_or_else(|| OutputPathRequiredSnafu { format }.build())?;
+            return Ok(());
+        };
 
-            let format_flag = match format {
-                DiagramFormat::Svg => "svg",
-                DiagramFormat::Png => "png",
-                DiagramFormat::Pdf => "pdf",
-                DiagramFormat::Ascii => unreachable!(),
-            };
+        let output_path = output_path.ok_or_else(|| OutputPathRequiredSnafu { format }.build())?;
 
-            let mut cmd = Command::new(&self.dot_path)
-                .arg(format!("-T{format_flag}"))
-                .arg("-o")
-                .arg(output_path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context(SpawnFailedSnafu { command: "dot" })?;
+        let mut cmd = Command::new(&self.dot_path)
+            .arg(format!("-T{format_flag}"))
+            .arg("-o")
+            .arg(output_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context(SpawnFailedSnafu { command: "dot" })?;
 
-            cmd.stdin
-                .as_mut()
-                .ok_or(StdinFailedSnafu.build())?
-                .write_all(dot_source.as_bytes())
-                .context(WriteStdinFailedSnafu)?;
+        cmd.stdin
+            .as_mut()
+            .ok_or(StdinFailedSnafu.build())?
+            .write_all(dot_source.as_bytes())
+            .context(WriteStdinFailedSnafu)?;
 
-            let output = cmd
-                .wait_with_output()
-                .context(WaitFailedSnafu { command: "dot" })?;
+        let output = cmd
+            .wait_with_output()
+            .context(WaitFailedSnafu { command: "dot" })?;
 
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return CommandFailedSnafu {
-                    command: "dot".to_string(),
-                    stderr: stderr.to_string(),
-                }
-                .fail();
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return CommandFailedSnafu {
+                command: "dot".to_string(),
+                stderr: stderr.to_string(),
             }
+            .fail();
         }
-
         Ok(())
     }
 

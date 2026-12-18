@@ -221,10 +221,13 @@ fn test_engine_sleeps(world: &mut LibWorld) {
     world.notes.insert("test-engine".into(), json!(true));
 }
 
-#[then("it completes in under a second of wall-clock time")]
+#[then("it completes without waiting for its 30 day sleep")]
 fn under_a_second(world: &mut LibWorld) {
     let took = world.notes["wall"].as_f64().expect("timed");
-    assert!(took < 1.0, "took {took}s");
+    assert!(
+        took < NOT_WAITING.as_secs_f64(),
+        "took {took}s: it waited for the virtual days"
+    );
     assert_eq!(world.notes["virtual_days"], json!(30));
 }
 

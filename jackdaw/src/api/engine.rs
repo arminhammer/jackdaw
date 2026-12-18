@@ -343,6 +343,9 @@ impl EngineBuilder {
     ///
     /// The store must support leases (all built-in stores do). Without this setting an engine assumes it is the only
     /// one on its store.
+    ///
+    /// The build fails with `Error::Invalid` if `ttl` is zero or not longer than the [`poll_interval`](Self::poll_interval):
+    /// a lease has to outlast the wait between renewals.
     #[must_use]
     pub fn lease(mut self, ttl: std::time::Duration) -> Self {
         self.lease = Some(ttl);
@@ -546,12 +549,14 @@ impl EngineBuilder {
             limits.check(task)?;
         }
 
-        let persistence = self.persistence.unwrap_or_else(|| {
-            Arc::new(InMemoryPersistence::new()) as Arc<dyn PersistenceProvider>
-        });
+        let persistence = self
+            .persistence
+            .unwrap_or_else(|| -> Arc<dyn PersistenceProvider> {
+                Arc::new(InMemoryPersistence::new())
+            });
         let cache = self
             .cache
-            .unwrap_or_else(|| Arc::new(InMemoryCache::new()) as Arc<dyn CacheProvider>);
+            .unwrap_or_else(|| -> Arc<dyn CacheProvider> { Arc::new(InMemoryCache::new()) });
 
         let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         // Chosen here, as the YAML interpreter's store checks its writes against the leases it names.
@@ -592,13 +597,13 @@ impl EngineBuilder {
                 .tasks
                 .iter()
                 .map(|(name, task)| {
-                    (
-                        (*name).to_string(),
-                        Box::new(NativeExecutor {
+                    ((*name).to_string(), {
+                        let executor: Box<dyn Executor> = Box::new(NativeExecutor {
                             task: task.clone(),
                             limits: Arc::clone(&limits),
-                        }) as Box<dyn Executor>,
-                    )
+                        });
+                        executor
+                    })
                 })
                 .collect();
             for (name, executor) in &registry.executors {
@@ -636,6 +641,22 @@ impl EngineBuilder {
             max_bytes: self.trace_payloads,
         };
         if let Some(ttl) = self.lease {
+            if ttl.is_zero() {
+                return Err(Error::invalid(
+                    "the lease needs a duration longer than zero",
+                ));
+            }
+            if self.poll.is_zero() {
+                return Err(Error::invalid(
+                    "the poll interval needs a duration longer than zero",
+                ));
+            }
+            if self.poll >= ttl {
+                return Err(Error::invalid(format!(
+                    "the lease has to outlast the poll interval: {ttl:?} is not longer than {:?}, so the lease would lapse between renewals",
+                    self.poll
+                )));
+            }
             if !shared.persistence.supports_leases() {
                 return Err(Error::invalid(
                     "`lease` needs a store that supports leases (all built-in stores do)",
@@ -786,7 +807,7 @@ impl Engine {
             None,
             true,
         );
-        let _ = core.remote.set(holder);
+        core.remote.get_or_init(|| holder);
         let watched = Arc::clone(&core);
         let shared = Arc::downgrade(&self.shared);
         self.shared.spawn_background(async move {
@@ -1491,14 +1512,14 @@ impl Engine {
         let mut counts: std::collections::BTreeMap<(String, &str), RunCount> =
             std::collections::BTreeMap::new();
         for info in self.scan(filter).await? {
-            counts
+            let run_count = counts
                 .entry((info.workflow.key(), info.status.name()))
                 .or_insert_with(|| RunCount {
                     workflow: info.workflow.clone(),
                     status: info.status,
                     count: 0,
-                })
-                .count += 1;
+                });
+            run_count.count = run_count.count.saturating_add(1);
         }
         Ok(counts.into_values().collect())
     }
@@ -1907,13 +1928,15 @@ impl Engine {
     #[cfg(feature = "yaml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
     pub async fn register_yaml_workflow<I, O>(&self, workflow: &super::workflow::Workflow<I, O>) {
-        // Registration only inserts into a map; the YAML engine reports no error for it.
-        let _ = self
+        let registered = self
             .shared
             .yaml
             .legacy
             .register_workflow(workflow.definition().clone())
             .await;
+        if let Err(error) = registered {
+            tracing::error!(%error, workflow = %workflow.definition().document.name, "the workflow was not registered");
+        }
     }
 
     /// Cancels an instance running in this engine, and its child workflows.

@@ -613,7 +613,7 @@ impl Journal {
     }
 
     fn next_order(&mut self) -> u64 {
-        self.history += 1;
+        self.history = self.history.saturating_add(1);
         self.history
     }
 
@@ -623,7 +623,11 @@ impl Journal {
         record.order = self.next_order();
         let key = match mode {
             ReplayMode::Strict => seq,
-            ReplayMode::Lenient => self.steps.keys().next_back().map_or(0, |last| last + 1),
+            ReplayMode::Lenient => self
+                .steps
+                .keys()
+                .next_back()
+                .map_or(0, |last| last.saturating_add(1)),
         };
         self.steps.insert(key, record.clone());
         LogEntry::Step { key, record }
@@ -695,7 +699,7 @@ impl Journal {
             let entry: LogEntry = serde_json::from_value(body).map_err(|e| {
                 Error::Engine(format!("journal record {position} cannot be read: {e}"))
             })?;
-            self.log_next = self.log_next.max(position + 1);
+            self.log_next = self.log_next.max(position.saturating_add(1));
             match entry {
                 LogEntry::Step { key, record } => {
                     self.history = self.history.max(record.order);
@@ -819,6 +823,9 @@ pub(crate) struct Shared {
     pub clock: SharedClock,
     pub codec: Option<Arc<dyn super::codec::PayloadCodec>>,
     instances: Mutex<HashMap<String, Arc<InstanceCore>>>,
+    /// One gate for each instance being launched: a launch awaits (the store, the lease) between looking for the
+    /// instance and listing it, so without a gate two launches of one id would both start it.
+    launching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     running: Mutex<Vec<JoinHandle<()>>>,
     index: tokio::sync::Mutex<()>,
     /// Serializes starts by id, so two concurrent `execute_with_id` calls create one instance.
@@ -904,7 +911,7 @@ pub(crate) async fn tend_leases(shared: Weak<Shared>) {
         // long enough, and another engine takes the instances over.
         let overslept = asleep.elapsed().saturating_sub(poll);
         super::observe::lease_tended(overslept);
-        if overslept > ttl / 4 {
+        if overslept > ttl.checked_div(4).unwrap_or_default() {
             tracing::warn!(
                 engine = %owner,
                 late_ms = u64::try_from(overslept.as_millis()).unwrap_or(u64::MAX),
@@ -925,7 +932,7 @@ pub(crate) async fn tend_leases(shared: Weak<Shared>) {
             }
             Err(error) => tracing::warn!(%error, "messages from other engines could not be read"),
         }
-        if renewed.elapsed() >= ttl / 3 {
+        if renewed.elapsed() >= ttl.checked_div(3).unwrap_or_default() {
             shared.renew_leases().await;
             renewed = std::time::Instant::now();
         }
@@ -988,6 +995,26 @@ impl Drop for ActiveTask {
     }
 }
 
+/// A launch's turn for its instance (see [`Shared::launch_gate`]). The gate leaves the map when nobody else waits.
+struct LaunchGate<'a> {
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+    shared: &'a Shared,
+    id: String,
+}
+
+impl Drop for LaunchGate<'_> {
+    fn drop(&mut self) {
+        let mut launching = lock(&self.shared.launching);
+        // The guard still holds its reference, which makes two with the map's: a waiter would make three.
+        if let Some(gate) = launching.get(&self.id)
+            && Arc::strong_count(gate) <= 2
+        {
+            launching.remove(&self.id);
+        }
+        drop(self.held.take());
+    }
+}
+
 impl Drop for Shared {
     /// Dropping the engine abandons its instances: they are stopped without a terminal record, so a new engine over
     /// the same store can resume them.
@@ -1024,7 +1051,7 @@ impl Shared {
         clock: SharedClock,
         codec: Option<Arc<dyn super::codec::PayloadCodec>>,
     ) -> Self {
-        let store_address = Arc::as_ptr(&persistence).cast::<()>() as usize;
+        let store_address = Arc::as_ptr(&persistence).cast::<()>().addr();
         Self {
             persistence: super::observe::traced_store(persistence, false),
             store_address,
@@ -1037,6 +1064,7 @@ impl Shared {
             clock,
             codec,
             instances: Mutex::new(HashMap::new()),
+            launching: Mutex::new(HashMap::new()),
             running: Mutex::new(Vec::new()),
             index: tokio::sync::Mutex::new(()),
             starts: tokio::sync::Mutex::new(()),
@@ -1064,8 +1092,24 @@ impl Shared {
         lock(&self.instances).get(id).cloned()
     }
 
-    fn remember(&self, core: &Arc<InstanceCore>, handle: JoinHandle<()>) {
+    /// Waits for the turn to launch instance `id`, which lasts until the returned guard is dropped.
+    async fn launch_gate(&self, id: &str) -> LaunchGate<'_> {
+        let gate = Arc::clone(lock(&self.launching).entry(id.to_string()).or_default());
+        LaunchGate {
+            held: Some(gate.lock_owned().await),
+            shared: self,
+            id: id.to_string(),
+        }
+    }
+
+    /// Lists the instance as running here. Before its task is spawned: the task forgets it when it ends, which it may do
+    /// before `spawn` returns.
+    fn remember(&self, core: &Arc<InstanceCore>) {
         lock(&self.instances).insert(core.id.clone(), Arc::clone(core));
+    }
+
+    /// Keeps the handle of an instance's task, so that the engine can stop it.
+    fn track(&self, handle: JoinHandle<()>) {
         let mut running = lock(&self.running);
         running.retain(|handle| !handle.is_finished());
         running.push(handle);
@@ -1149,7 +1193,7 @@ impl Shared {
                 }
                 let result = match self.take_lease(&core.id).await {
                     Ok(None) => {
-                        held += 1;
+                        held = held.saturating_add(1);
                         "renewed"
                     }
                     Ok(Some((holder, _))) => {
@@ -1184,7 +1228,7 @@ impl Shared {
                 true
             }
             Some(n) => {
-                *n -= 1;
+                *n = n.saturating_sub(1);
                 false
             }
             None => false,
@@ -1320,7 +1364,7 @@ impl Shared {
                     doomed.push(core.id.clone());
                 }
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
         for core in targets {
             if doomed.contains(&core.id) {
@@ -1451,6 +1495,11 @@ impl Shared {
         if let Some(core) = self.instance(&id) {
             return Ok(Launched { core });
         }
+        // Look again once it is this launch's turn: the one before may have started the instance.
+        let _gate = self.launch_gate(&id).await;
+        if let Some(core) = self.instance(&id) {
+            return Ok(Launched { core });
+        }
         if self.leasing.is_some() && journal.parent.is_none() {
             // Keep the instance findable by a query if this engine stops before it ends.
             if let Err(error) = self.persistence.offer(&id, &entry.id.key()).await {
@@ -1536,6 +1585,7 @@ impl Shared {
         let weak = Arc::downgrade(self);
         let for_task = Arc::clone(&core);
         let workflow = entry.id.clone();
+        self.remember(&core);
         let handle = super::observe::spawn(async move {
             let publish = PublishOnDrop(Arc::clone(&for_task));
             // The workflow's span closes with this block, before its result is published: a caller with the result
@@ -1572,11 +1622,17 @@ impl Shared {
             }
             .instrument(span)
             .await;
+            // Forgotten before the result is published: a caller with the result can restart or purge the instance at
+            // once, without being told it is still running.
+            if for_task.ended_durably.load(Ordering::SeqCst)
+                && let Some(shared) = weak.upgrade()
+            {
+                shared.forget(&for_task.id);
+            }
             publish.0.publish(result);
             if let Some(shared) = weak.upgrade()
                 && for_task.ended_durably.load(Ordering::SeqCst)
             {
-                shared.forget(&for_task.id);
                 let mut recorded = recorded;
                 if root {
                     let created_at = lock(&for_task.journal).created_at;
@@ -1596,8 +1652,8 @@ impl Shared {
         if let Some(leasing) = &self.leasing {
             *lock(&core.lease_until) = Some(super::clock::after(now, leasing.ttl));
         }
-        let _ = core.abort.set(handle.abort_handle());
-        self.remember(&core, handle);
+        core.abort.get_or_init(|| handle.abort_handle());
+        self.track(handle);
         if root {
             // The cancellation that came with a deletion request may have been lost with an earlier engine. The instance
             // is running now, so a failure to look is only logged.
@@ -1720,6 +1776,7 @@ impl Shared {
         let for_task = Arc::clone(&core);
         let weak = Arc::downgrade(self);
         let persistence = Arc::clone(&self.persistence);
+        self.remember(&core);
         let handle = super::observe::spawn(async move {
             let publish = PublishOnDrop(Arc::clone(&for_task));
             // The YAML engine hands over only the run's opening and ending; its tasks' events are in the store, so
@@ -1791,27 +1848,29 @@ impl Shared {
                 let run = shared.indexed_run(&lock(&for_task.journal));
                 recorded = shared.record_change(&publish.0.id, &run).await;
             }
-            publish.0.publish(result);
+            // Forgotten before the result is published, as for a Rust workflow.
             if let Some(shared) = weak.upgrade() {
                 shared.forget(&publish.0.id);
-                if ended
-                    && recorded
-                    && let Some(leasing) = &shared.leasing
-                    && let Err(error) = shared
-                        .persistence
-                        .release_lease(&publish.0.id, &leasing.owner)
-                        .await
-                {
-                    tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
-                }
+            }
+            publish.0.publish(result);
+            if ended
+                && recorded
+                && let Some(shared) = weak.upgrade()
+                && let Some(leasing) = &shared.leasing
+                && let Err(error) = shared
+                    .persistence
+                    .release_lease(&publish.0.id, &leasing.owner)
+                    .await
+            {
+                tracing::warn!(instance.id = %publish.0.id, %error, "a lease could not be released");
             }
         });
         if let Some(leasing) = &self.leasing {
             core.leased.store(true, Ordering::SeqCst);
             *lock(&core.lease_until) = Some(super::clock::after(self.clock.now(), leasing.ttl));
         }
-        let _ = core.abort.set(handle.abort_handle());
-        self.remember(&core, handle);
+        core.abort.get_or_init(|| handle.abort_handle());
+        self.track(handle);
         Launched { core }
     }
 
@@ -2137,7 +2196,7 @@ impl InstanceCore {
         let (result, _) = watch::channel(None);
         let boundary = journal.steps.len();
         let clock = shared.upgrade().map_or_else(
-            || Arc::new(super::clock::SystemClock) as SharedClock,
+            || -> SharedClock { Arc::new(super::clock::SystemClock) },
             |shared| Arc::clone(&shared.clock),
         );
         let pending = journal
@@ -2259,7 +2318,7 @@ impl InstanceCore {
                 .entry((kind.to_string(), name.clone()))
                 .or_insert(0);
             let ordinal = *count;
-            *count += 1;
+            *count = count.saturating_add(1);
             ordinal
         };
         StepSpec {
@@ -2497,7 +2556,7 @@ impl InstanceCore {
                 })?;
                 let body = super::codec::encode(codec, &body)?;
                 records.push((journal.log_next, body));
-                journal.log_next += 1;
+                journal.log_next = journal.log_next.saturating_add(1);
             }
             journal.logged = true;
             (journal.header(), records)
@@ -2525,8 +2584,9 @@ impl InstanceCore {
             return Err(self.lost_error());
         }
         let now = self.clock.now();
-        let fresh_enough = lock(&self.lease_until)
-            .is_some_and(|until| until > super::clock::after(now, leasing.ttl / 2));
+        let fresh_enough = lock(&self.lease_until).is_some_and(|until| {
+            until > super::clock::after(now, leasing.ttl.checked_div(2).unwrap_or_default())
+        });
         if fresh_enough {
             return Ok(());
         }
@@ -2787,7 +2847,7 @@ impl InstanceCore {
     async fn begin_next_run(&self, input: Value) -> Result<(), Error> {
         let run = {
             let mut journal = lock(&self.journal);
-            journal.run = journal.run.max(1) + 1;
+            journal.run = journal.run.max(1).saturating_add(1);
             journal.steps.clear();
             journal.signals.clear();
             journal.patches.clear();
@@ -3334,7 +3394,7 @@ impl InstanceCore {
                         .get(&spec.name)
                         .and_then(|queue| queue.get(*claimed))
                     {
-                        *claimed += 1;
+                        *claimed = claimed.saturating_add(1);
                         return Ok(Outcome::Ok(payload.clone()));
                     }
                 }
@@ -3445,7 +3505,7 @@ impl InstanceCore {
                     super::clock::sleep(self.clock.as_ref(), delay)
                         .instrument(super::observe::backoff_span(name, attempt, delay))
                         .await;
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                 }
                 Err(error) => break Outcome::Fault(*error.fault),
             }
@@ -3572,7 +3632,7 @@ pub(crate) async fn drive<W: WorkflowDef>(
             (handler.read)(&lock(&query_state), &view).map_err(Error::Engine)
         }),
     };
-    let _ = core.dispatch.set(dispatch);
+    core.dispatch.get_or_init(|| dispatch);
     core.dispatch_ready.notify_waiters();
 
     // Signals from journals written before signals were ordered are applied up front, as they always were. Ordered

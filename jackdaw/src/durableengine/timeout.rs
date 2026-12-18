@@ -18,23 +18,19 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
     let trimmed = iso_str.trim();
 
-    if !trimmed.starts_with('P') {
+    let Some(without_p) = trimmed.strip_prefix('P') else {
         return Err(Error::TaskExecution {
             message: format!("Invalid ISO 8601 duration: must start with 'P', got: {iso_str}"),
         });
-    }
+    };
 
-    let without_p = &trimmed[1..];
-
-    if !without_p.starts_with('T') {
+    let Some(time_part) = without_p.strip_prefix('T') else {
         return Err(Error::TaskExecution {
             message: format!(
                 "ISO 8601 date components not yet supported, only time components (PT...) are supported, got: {iso_str}"
             ),
         });
-    }
-
-    let time_part = &without_p[1..];
+    };
 
     if time_part.is_empty() {
         return Err(Error::TaskExecution {
@@ -76,7 +72,12 @@ pub(crate) fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "float to integer saturates, and there is no `TryFrom` for it"
+    )]
     Ok(StdDuration::from_millis(total_ms as u64))
 }
 

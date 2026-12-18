@@ -38,7 +38,10 @@ impl Clock for SystemClock {
 
 /// How long from `now` until `deadline`, zero if it has passed.
 pub(crate) fn remaining(now: DateTime<Utc>, deadline: DateTime<Utc>) -> Duration {
-    (deadline - now).to_std().unwrap_or(Duration::ZERO)
+    deadline
+        .signed_duration_since(now)
+        .to_std()
+        .unwrap_or(Duration::ZERO)
 }
 
 /// `now + duration`, saturating instead of overflowing.

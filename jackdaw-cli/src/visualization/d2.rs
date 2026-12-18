@@ -1,7 +1,6 @@
 use jackdaw::dsl::task::TaskDefinition;
 use jackdaw::dsl::workflow::WorkflowDefinition;
 use snafu::prelude::*;
-use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -54,8 +53,8 @@ impl D2Provider {
 
         // Direction and metadata
         d2.push_str("direction: down\n\n");
-        let _ = writeln!(d2, "# Workflow: {}", workflow.document.name);
-        let _ = writeln!(d2, "# Version: {}\n", workflow.document.version);
+        d2.push_str(&format!("# Workflow: {}\n", workflow.document.name));
+        d2.push_str(&format!("# Version: {}\n\n", workflow.document.version));
 
         // Start node
         d2.push_str("Start: {\n");
@@ -97,8 +96,8 @@ impl D2Provider {
                         );
                     }
                 }
-                let _ = writeln!(d2, "\"{name}\": {{");
-                let _ = writeln!(d2, "  label: \"{label}\"");
+                d2.push_str(&format!("\"{name}\": {{\n"));
+                d2.push_str(&format!("  label: \"{label}\"\n"));
                 d2.push_str(&style);
                 d2.push_str(&style);
                 d2.push_str("}\n\n");
@@ -119,19 +118,19 @@ impl D2Provider {
         } else {
             // Start to first task
             if let Some(first) = task_names.first() {
-                let _ = writeln!(d2, "Start -> \"{first}\"");
+                d2.push_str(&format!("Start -> \"{first}\"\n"));
             }
 
             // Sequential flow between tasks
             for pair in task_names.windows(2) {
                 if let [a, b] = pair {
-                    let _ = writeln!(d2, "\"{a}\" -> \"{b}\"");
+                    d2.push_str(&format!("\"{a}\" -> \"{b}\"\n"));
                 }
             }
 
             // Last task to end
             if let Some(last) = task_names.last() {
-                let _ = writeln!(d2, "\"{last}\" -> End");
+                d2.push_str(&format!("\"{last}\" -> End\n"));
             }
         }
 

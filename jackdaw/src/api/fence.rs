@@ -43,10 +43,11 @@ impl LeaseFence {
             return Ok(());
         }
         let now = self.clock.now();
-        let half = chrono::Duration::from_std(self.ttl / 2).unwrap_or(chrono::Duration::MAX);
+        let half = chrono::Duration::from_std(self.ttl.checked_div(2).unwrap_or_default())
+            .unwrap_or(chrono::Duration::MAX);
         let fresh = super::runtime::lock(&self.held)
             .get(id)
-            .is_some_and(|until| *until - now > half);
+            .is_some_and(|until| until.signed_duration_since(now) > half);
         if fresh {
             return Ok(());
         }

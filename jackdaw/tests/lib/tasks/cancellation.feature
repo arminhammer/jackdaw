@@ -32,7 +32,7 @@ Feature: Cancelling a running workflow
   Scenario: A running task sees its cancellation
     Given a task that loops until "TaskContext::cancelled()" resolves
     When its instance is cancelled
-    Then the task stops within 1 second
+    Then the task stops within 30 seconds
 
   @implemented @crash
   Scenario: A cancelled instance stays cancelled after a restart

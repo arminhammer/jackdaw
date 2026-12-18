@@ -61,8 +61,8 @@ pub async fn handle_validate(args: ValidateArgs) -> Result<()> {
         });
     }
 
-    let mut total_errors = 0;
-    let mut total_warnings = 0;
+    let mut total_errors: usize = 0;
+    let mut total_warnings: usize = 0;
     let mut all_valid = true;
 
     for workflow_path in &workflow_files {
@@ -74,8 +74,8 @@ pub async fn handle_validate(args: ValidateArgs) -> Result<()> {
 
         match validate_workflow(workflow_path, args.verbose).await {
             Ok((errors, warnings)) => {
-                total_errors += errors;
-                total_warnings += warnings;
+                total_errors = total_errors.saturating_add(errors);
+                total_warnings = total_warnings.saturating_add(warnings);
 
                 if errors > 0 {
                     all_valid = false;
@@ -93,7 +93,7 @@ pub async fn handle_validate(args: ValidateArgs) -> Result<()> {
             }
             Err(e) => {
                 all_valid = false;
-                total_errors += 1;
+                total_errors = total_errors.saturating_add(1);
                 println!("  {} {}", style("✗").red().bold(), e);
             }
         }

@@ -193,8 +193,17 @@ impl NodeExecutor {
             if let Some(mut stdin_pipe) = child.stdin.take() {
                 let stdin_data = stdin_data.to_string();
                 crate::api::observe::spawn_in_span(async move {
-                    let _ = stdin_pipe.write_all(stdin_data.as_bytes()).await;
-                    let _ = stdin_pipe.flush().await;
+                    let written = async {
+                        stdin_pipe.write_all(stdin_data.as_bytes()).await?;
+                        stdin_pipe.flush().await
+                    }
+                    .await;
+                    // A script need not read all of its input, and one that exits early breaks the pipe.
+                    if let Err(error) = written
+                        && error.kind() != std::io::ErrorKind::BrokenPipe
+                    {
+                        tracing::warn!(%error, "the script did not get all of its standard input");
+                    }
                 });
             }
         } else {

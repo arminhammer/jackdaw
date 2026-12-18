@@ -48,13 +48,10 @@ pub(super) fn build_graph(
 
     // If no explicit transitions, create implicit sequential edges
     if !has_explicit_transitions && task_names.len() > 1 {
-        for i in 0..task_names.len() - 1 {
-            let src_name = task_names.get(i).ok_or(Error::TaskExecution {
-                message: "Task not found".to_string(),
-            })?;
-            let dst_name = task_names.get(i + 1).ok_or(Error::TaskExecution {
-                message: "Task not found".to_string(),
-            })?;
+        for pair in task_names.windows(2) {
+            let [src_name, dst_name] = pair else {
+                continue;
+            };
             let src = nodes.get(src_name).ok_or(Error::TaskExecution {
                 message: "Task not found".to_string(),
             })?;

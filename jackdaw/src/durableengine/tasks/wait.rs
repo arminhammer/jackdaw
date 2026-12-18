@@ -20,20 +20,16 @@ fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
 
     let trimmed = iso_str.trim();
 
-    if !trimmed.starts_with('P') {
+    let Some(without_p) = trimmed.strip_prefix('P') else {
         return Err(crate::durableengine::Error::TaskExecution {
             message: format!(
                 "Invalid ISO 8601 duration: must start with 'P', got: {}",
                 iso_str
             ),
         });
-    }
+    };
 
-    // Remove 'P' prefix
-    let without_p = &trimmed[1..];
-
-    // Check if it contains time components (starts with T after P)
-    if !without_p.starts_with('T') {
+    let Some(time_part) = without_p.strip_prefix('T') else {
         // Date components not yet supported (would need to handle days, months, years)
         // For now, we only support time components
         return Err(crate::durableengine::Error::TaskExecution {
@@ -42,10 +38,7 @@ fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
                 iso_str
             ),
         });
-    }
-
-    // Remove 'T' prefix
-    let time_part = &without_p[1..];
+    };
 
     // Empty duration (just "PT") is invalid
     if time_part.is_empty() {
@@ -95,7 +88,12 @@ fn parse_iso8601_duration(iso_str: &str) -> Result<StdDuration> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "float to integer saturates, and there is no `TryFrom` for it"
+    )]
     Ok(StdDuration::from_millis(total_ms as u64))
 }
 

@@ -126,5 +126,9 @@ fn stderr_json(world: &mut CliWorld, field: String) {
 }
 
 fn main() {
-    futures::executor::block_on(CliWorld::cucumber().fail_on_skipped().run("tests/features"));
+    futures::executor::block_on(
+        CliWorld::cucumber()
+            .fail_on_skipped()
+            .run_and_exit("tests/features"),
+    );
 }

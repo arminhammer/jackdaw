@@ -122,12 +122,15 @@ impl Telemetry {
     pub async fn shutdown(self) {
         #[cfg(feature = "telemetry")]
         if let Some(provider) = self.provider {
-            let _ = tokio::task::spawn_blocking(move || {
+            let sent = tokio::task::spawn_blocking(move || {
                 if let Err(error) = provider.shutdown() {
                     eprintln!("traces could not all be sent: {error}");
                 }
             })
             .await;
+            if let Err(error) = sent {
+                eprintln!("traces could not all be sent: {error}");
+            }
         }
     }
 }

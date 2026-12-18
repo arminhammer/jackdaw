@@ -122,12 +122,12 @@ fn walk(tokens: TokenStream, ctx: &str, scan: &mut Scan, mut audited: bool) -> T
     while let Some(tree) = trees.get(i) {
         // `#[allow_nondeterminism]` applies to the next statement or block, and is removed from the output.
         if is_punct(tree, '#')
-            && let Some(TokenTree::Group(group)) = trees.get(i + 1)
+            && let Some(TokenTree::Group(group)) = trees.get(i.saturating_add(1))
             && group.delimiter() == Delimiter::Bracket
             && group.stream().to_string().trim() == OPT_OUT
         {
             audited = true;
-            i += 2;
+            i = i.saturating_add(2);
             continue;
         }
         match tree {
@@ -155,7 +155,7 @@ fn walk(tokens: TokenStream, ctx: &str, scan: &mut Scan, mut audited: bool) -> T
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => out.push(tree.clone()),
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     out.into_iter().collect()
 }
@@ -170,13 +170,13 @@ fn punct_at(trees: &[TokenTree], index: usize, ch: char) -> bool {
 
 /// Looks for `ctx.call(PATH, ..)`, `ctx.run(PATH, ..)` and `ctx.for_each(items, PATH)`.
 fn record_dependency(trees: &[TokenTree], i: usize, scan: &mut Scan) {
-    if !punct_at(trees, i + 1, '.') {
+    if !punct_at(trees, i.saturating_add(1), '.') {
         return;
     }
-    let Some(TokenTree::Ident(method)) = trees.get(i + 2) else {
+    let Some(TokenTree::Ident(method)) = trees.get(i.saturating_add(2)) else {
         return;
     };
-    let Some(TokenTree::Group(args)) = trees.get(i + 3) else {
+    let Some(TokenTree::Group(args)) = trees.get(i.saturating_add(3)) else {
         return;
     };
     if args.delimiter() != Delimiter::Parenthesis {
@@ -197,12 +197,12 @@ fn record_dependency(trees: &[TokenTree], i: usize, scan: &mut Scan) {
 
 /// `Shop::charge`, `Greet`, `v1::OrderFlow::run`: identifiers joined by `::`, and not a plain lowercase variable.
 fn is_marker_path(tokens: &[TokenTree]) -> bool {
-    let mut idents = 0;
+    let mut idents: usize = 0;
     for (position, tree) in tokens.iter().enumerate() {
         let expects_ident = position % 3 == 0;
         let ok = match tree {
             TokenTree::Ident(_) => {
-                idents += 1;
+                idents = idents.saturating_add(1);
                 expects_ident
             }
             TokenTree::Punct(punct) => punct.as_char() == ':' && !expects_ident,
@@ -238,15 +238,18 @@ fn split_top_level(stream: TokenStream) -> Vec<Vec<TokenTree>> {
 
 /// If the identifier at `i` starts a path (`std::time::SystemTime::now`), checks it against the forbidden list.
 fn check_path(trees: &[TokenTree], i: usize, scan: &mut Scan) {
-    if i >= 2 && punct_at(trees, i - 1, ':') && punct_at(trees, i - 2, ':') {
+    if let (Some(one_back), Some(two_back)) = (i.checked_sub(1), i.checked_sub(2))
+        && punct_at(trees, one_back, ':')
+        && punct_at(trees, two_back, ':')
+    {
         return; // not the start of the path
     }
     let mut segments: Vec<String> = Vec::new();
     let mut j = i;
     while let Some(TokenTree::Ident(ident)) = trees.get(j) {
         segments.push(ident.to_string());
-        if punct_at(trees, j + 1, ':') && punct_at(trees, j + 2, ':') {
-            j += 3;
+        if punct_at(trees, j.saturating_add(1), ':') && punct_at(trees, j.saturating_add(2), ':') {
+            j = j.saturating_add(3);
         } else {
             break;
         }

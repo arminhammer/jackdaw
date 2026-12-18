@@ -261,7 +261,7 @@ async fn signal_through_worker2(world: &mut LibWorld) {
         .signal(Approval::answer, "approved".to_string())
         .await
         .expect("the signal is sent");
-    let remote = tokio::time::timeout(Duration::from_secs(10), handle)
+    let remote = tokio::time::timeout(Duration::from_secs(60), handle)
         .await
         .expect("the result reaches worker-2 through the store")
         .expect("o-1 completes");
@@ -330,13 +330,13 @@ impl NapFlow {
     }
 }
 
-#[given("an engine with a lease of 1 second on a runtime with one thread")]
+#[given("an engine with a lease of 4 seconds on a runtime with one thread")]
 fn one_thread_engine(_world: &mut LibWorld) {}
 
 /// Runs `flow` with `millis` on a one-thread runtime of its own, under the scenario's recording subscriber, and
 /// keeps the engine up a little longer so its lease loop wakes after the call.
 fn run_on_one_thread(world: &mut LibWorld, blocking: bool, millis: u64) {
-    let (dispatch, _) = super::observability::dispatch(world);
+    let (dispatch, traces) = super::observability::dispatch(world);
     let path = world.dir.path().join("lease-renewal.redb");
     std::thread::spawn(move || {
         let _subscriber = tracing::dispatcher::set_default(&dispatch);
@@ -347,7 +347,9 @@ fn run_on_one_thread(world: &mut LibWorld, blocking: bool, millis: u64) {
         runtime.block_on(async move {
             let engine = Engine::builder()
                 .store(Redb::open(&path).expect("the store opens"))
-                .lease(Duration::from_secs(1))
+                // Renewal counts as late after a quarter of the lease. A lease of seconds keeps a loaded machine's
+                // own delays under that, and a task that blocks the thread for two seconds well over it.
+                .lease(Duration::from_secs(4))
                 .poll_interval(Duration::from_millis(50))
                 .task(Spin)
                 .task(Nap)
@@ -362,7 +364,23 @@ fn run_on_one_thread(world: &mut LibWorld, blocking: bool, millis: u64) {
                 let run = engine.execute(SpinFlow::run, millis).await.expect("starts");
                 run.await.expect("the workflow completes");
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The lease loop reports when it next wakes. A task that held the thread is expected to have been
+            // reported, and the wait ends as soon as it is: how soon the loop runs after the thread is free depends
+            // on the machine. One that did not is given a moment, which is all there is to see.
+            let reported = || {
+                traces
+                    .messages()
+                    .iter()
+                    .any(|message| message.contains("lease renewal ran late"))
+            };
+            if blocking {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            } else {
+                let started = std::time::Instant::now();
+                while !reported() && started.elapsed() < Duration::from_secs(30) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
         });
     })
     .join()
@@ -410,4 +428,28 @@ fn warning_suggests(world: &mut LibWorld, fix: String) {
 fn not_warned(world: &mut LibWorld) {
     let warnings = late_renewals(world);
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// "30 seconds", "500 milliseconds".
+fn length(text: &str) -> Duration {
+    let (count, unit) = text.split_once(' ').expect("a count and a unit");
+    let count: u64 = count.parse().expect("a count");
+    match unit.trim_end_matches('s') {
+        "second" => Duration::from_secs(count),
+        "millisecond" => Duration::from_millis(count),
+        other => panic!("no unit `{other}`"),
+    }
+}
+
+#[given(regex = r"^the engine has a lease of (.+) and looks every (.+)$")]
+fn lease_settings(world: &mut LibWorld, lease: String, poll: String) {
+    let (lease, poll) = (length(&lease), length(&poll));
+    world.extras.push(Arc::new(move |builder| {
+        builder.lease(lease).poll_interval(poll)
+    }));
+}
+
+#[when("I build the engine with those settings")]
+fn build_with_settings(world: &mut LibWorld) {
+    world.build_error = world.builder().build().err().map(|e| e.to_string());
 }

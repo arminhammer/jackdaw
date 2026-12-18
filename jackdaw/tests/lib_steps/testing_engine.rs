@@ -1,4 +1,5 @@
 //! interop/testing_engine.feature: fakes and simulated crashes on the `TestEngine`.
+use super::support::NOT_WAITING;
 use super::world::LibWorld;
 use cucumber::{given, then, when};
 use jackdaw::prelude::*;
@@ -278,7 +279,7 @@ pub fn run(world: &mut LibWorld) {
     };
 }
 
-#[then("it completes in under one second of wall-clock time")]
+#[then("it completes without waiting for its 7 day sleep")]
 fn under_one_second(world: &mut LibWorld) {
     assert!(
         world.notes.contains_key("te-output"),
@@ -286,7 +287,10 @@ fn under_one_second(world: &mut LibWorld) {
         world.notes.get("te-error")
     );
     let wall = world.notes["te-wall"].as_f64().expect("timed");
-    assert!(wall < 1.0, "took {wall}s");
+    assert!(
+        wall < NOT_WAITING.as_secs_f64(),
+        "took {wall}s: it waited for the virtual days"
+    );
 }
 
 #[then(regex = r#"^"clock\(\)\.elapsed\(\)" is (\d+) days$"#)]

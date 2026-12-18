@@ -428,6 +428,10 @@ jobs:
           key: specs-${{ matrix.store }}
 
       # The specs run on the store the matrix names (the Test Suite job runs them on Redb).
+      # `call: mcp` runs against this example, which `--test` alone does not build.
+      - name: Build the MCP stub server
+        run: cargo build -p jackdaw-wf --all-features --example mcp_stub_server
+
       - name: Run the library specs
         run: cargo test -p jackdaw-wf --test lib_features
         env:

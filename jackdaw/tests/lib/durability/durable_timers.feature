@@ -50,5 +50,5 @@ Feature: Durable timers survive restarts
   Scenario: The test engine's virtual clock skips sleeps
     Given a "TestEngine" with a workflow that sleeps 30 days
     When I execute it
-    Then it completes immediately in wall-clock time
+    Then it completes without waiting for the sleep
     And "TestEngine::clock().elapsed()" is 30 days

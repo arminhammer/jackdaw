@@ -4,6 +4,10 @@
 //! ```text
 //! cargo run -p jackdaw-wf --example custom_persistence
 //! ```
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "`main` asserts what it shows, and returns `Result` to use `?`"
+)]
 use async_trait::async_trait;
 use jackdaw::config::Layers;
 use jackdaw::persistence::{PersistenceProvider, Result as StoreResult};

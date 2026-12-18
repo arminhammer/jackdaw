@@ -137,11 +137,14 @@ pub fn evaluate_expression_with_input(
     input: &Value,
 ) -> Result<Value> {
     let expr = expression.trim();
-    if !expr.starts_with("${") || !expr.ends_with('}') {
+    let Some(inner) = expr
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
         return Ok(Value::String(expression.to_string()));
-    }
+    };
 
-    let jq_expr_raw = expr[2..expr.len() - 1].trim();
+    let jq_expr_raw = inner.trim();
 
     // Apply null-safe transformations using preprocessor
     // This handles patterns like:

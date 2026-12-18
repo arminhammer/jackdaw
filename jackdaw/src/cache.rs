@@ -103,13 +103,7 @@ pub fn compute_cache_key(task_name: &str, inputs: &serde_json::Value) -> String 
     let result = hasher.finalize();
 
     // Lowercase hex, two digits a byte (the digest no longer implements `LowerHex`); keys stay as they were.
-    let hex = result
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        });
+    let hex: String = result.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{task_name}:{hex}")
 }
 

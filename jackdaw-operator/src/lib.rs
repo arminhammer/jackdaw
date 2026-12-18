@@ -8,6 +8,17 @@
 //!
 //! The `WorkflowTemplate`, `CronWorkflow` and `WorkTask` resources and their controllers are not written yet. See
 //! `docs/design.md`.
+// Outside tests, refuse arithmetic that can overflow, `as` casts that can cut a value down, and thrown-away errors.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::let_underscore_future,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
+)]
 #![warn(missing_docs)]
 
 pub mod api;

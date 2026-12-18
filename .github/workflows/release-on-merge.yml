@@ -47,9 +47,41 @@ jobs:
             echo "should_release=false" >> $GITHUB_OUTPUT
           }
 
+  # The scenarios that measure speed depend on the machine, so pull requests leave them out; a release runs them.
+  # They gate what is published (the image, and through it the GitHub release and the crates). A miss gets one more
+  # try, so that a noisy runner does not stop a release, while a real slowdown misses twice.
+  performance:
+    name: Performance
+    needs: check-changes
+    if: needs.check-changes.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: performance
+
+      - name: Run the scenarios that measure speed
+        run: |
+          run() { cargo test -p jackdaw-wf --all-features --test lib_features -- --tags '@performance'; }
+          run || {
+            echo "::warning::a performance scenario missed its budget; running them once more"
+            run
+          }
+        env:
+          JACKDAW_PERFORMANCE: "1"
+
   build-and-push-docker:
     name: Build and Push Docker Image
-    needs: check-changes
+    needs: [check-changes, performance]
     if: needs.check-changes.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:

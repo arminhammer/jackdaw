@@ -7,6 +7,18 @@
 //! These have to be a separate crate because Rust only lets a `proc-macro` crate export macros.
 //!
 //! The `jackdaw` crate's guide (`jackdaw::guide`) shows each of them in context, with runnable examples.
+// Outside tests, refuse arithmetic that can overflow, `as` casts that can cut a value down, and thrown-away errors.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::let_underscore_future,
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
+    )
+)]
+
 use proc_macro::TokenStream;
 
 mod args;

@@ -4,11 +4,6 @@
 rustflags = [
     "-Aclippy::type_complexity",
     "-Aclippy::too_many_arguments",
-    # Panic detection lints (warnings, not errors)
-    "-Wclippy::unwrap_used",
-    "-Wclippy::expect_used",
-    "-Wclippy::panic",
-    "-Wclippy::indexing_slicing",
 ]
 
 # Cross-compilation targets for release binaries

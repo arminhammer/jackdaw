@@ -93,7 +93,8 @@ impl Terminal {
     #[must_use]
     pub fn total(mut self, steps: usize) -> Self {
         self.total = Some(steps);
-        self.bar.set_length(steps as u64);
+        self.bar
+            .set_length(u64::try_from(steps).unwrap_or(u64::MAX));
         self.bar.set_style(bar());
         self
     }
@@ -115,7 +116,9 @@ impl Terminal {
             None => text.to_string(),
         };
         // A hidden target drops the line, which is what a pipe wants.
-        let _ = self.multi.println(text);
+        if let Err(error) = self.multi.println(text) {
+            tracing::debug!(%error, "progress could not be written");
+        }
     }
 
     fn show_running(&self) {
@@ -140,7 +143,10 @@ impl Terminal {
             .get_mut(task)
             .and_then(VecDeque::pop_front)
             .map_or_else(String::new, |began| {
-                format!(" ({})", duration((at - began).num_milliseconds()))
+                format!(
+                    " ({})",
+                    duration(at.signed_duration_since(began).num_milliseconds())
+                )
             })
     }
 
@@ -166,8 +172,8 @@ impl Terminal {
                 replayed: true,
                 ..
             } => {
-                self.replayed += 1;
-                self.done += 1;
+                self.replayed = self.replayed.saturating_add(1);
+                self.done = self.done.saturating_add(1);
                 self.bar.inc(1);
                 self.line(&format!(
                     "{} {task_name} (already completed)",
@@ -182,7 +188,7 @@ impl Terminal {
             } => {
                 self.running.remove(task_name);
                 self.show_running();
-                self.done += 1;
+                self.done = self.done.saturating_add(1);
                 self.bar.inc(1);
                 let took = self.took(task_name, *timestamp);
                 let text = self
@@ -205,14 +211,14 @@ impl Terminal {
             } => {
                 self.running.remove(task_name);
                 self.show_running();
-                self.failed += 1;
+                self.failed = self.failed.saturating_add(1);
                 let took = self.took(task_name, *timestamp);
                 self.line(&format!("{} {task_name}: {error}{took}", style("✘").red()));
             }
             Event::TaskRetried {
                 task_name, attempt, ..
             } => {
-                self.retried += 1;
+                self.retried = self.retried.saturating_add(1);
                 self.line(&format!(
                     "{} {task_name} retrying after attempt {attempt}",
                     style("↻").yellow()
@@ -248,13 +254,19 @@ impl Default for Terminal {
 
 /// `1.50s` or `35ms`, the way a step's duration reads.
 fn duration(ms: i64) -> String {
-    #[allow(clippy::cast_precision_loss)]
     if ms < 1000 {
         format!("{ms}ms")
     } else if ms < 60_000 {
-        format!("{:.2}s", ms as f64 / 1000.0)
+        format!(
+            "{:.2}s",
+            std::time::Duration::from_millis(ms.unsigned_abs()).as_secs_f64()
+        )
     } else {
-        format!("{}m {:.2}s", ms / 60_000, (ms % 60_000) as f64 / 1000.0)
+        format!(
+            "{}m {:.2}s",
+            ms / 60_000,
+            std::time::Duration::from_millis((ms % 60_000).unsigned_abs()).as_secs_f64()
+        )
     }
 }
 
