@@ -90,3 +90,12 @@ Feature: Workflows resume after a crash
     When a new engine resumes the instance
     Then the task runs again
     And it receives the same idempotency key as the interrupted attempt
+
+  # Two callers may resume the same instance at once (a runner and a handle, say). It must run once: the event goes
+  # to the one run, and both handles see its result.
+  @implemented @crash
+  Scenario: Resuming an instance twice at the same time runs it once
+    Given the runner started the "waiting" workflow as "run/a" and its engine then crashed
+    When a new engine resumes "run/a" twice at the same time and the first handle sends the event "go"
+    Then both handles end with "released"
+

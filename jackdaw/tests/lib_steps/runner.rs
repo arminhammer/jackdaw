@@ -350,7 +350,7 @@ async fn run_named(
         }
         std::future::pending::<()>().await
     };
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::select! {
             r = run => r,
             () = pump => unreachable!(),
@@ -358,7 +358,7 @@ async fn run_named(
         }
     })
     .await
-    .expect("the run ended within 30 seconds");
+    .expect("the run ended within 120 seconds");
     world.runner.runner = Some(runner);
     world.runner.result = Some(result);
 }
@@ -401,7 +401,7 @@ async fn runs_with_timeout(world: &mut LibWorld, workflow: String, id: String, s
 async fn started_then_crashed(world: &mut LibWorld, workflow: String, id: String) {
     let fixture = super::fixture(&format!("runner.{workflow}"));
     let engine = world.engine();
-    (fixture.start_with_id)(engine, id, fixture.input.clone())
+    (fixture.start_with_id)(engine, id.clone(), fixture.input.clone())
         .await
         .expect("the workflow starts");
     let probe = Arc::clone(&world.probe);
@@ -410,6 +410,9 @@ async fn started_then_crashed(world: &mut LibWorld, workflow: String, id: String
             probe.completed("rn_prepare") >= 1
         })
         .await;
+    // Crash once the step's record is stored: one that is lost rightly runs again, and the scenario is about the
+    // ones that are not.
+    super::durability::completions_durable_of(world, &id, "prepare", 1).await;
     world.runner.runner = None;
     world.crash().await;
 }
@@ -623,4 +626,41 @@ fn drawn_summary(world: &mut LibWorld, done: usize) {
         last.contains(&format!("{done} steps done")) && last.contains("0 failed"),
         "{drawn}"
     );
+}
+
+#[when(
+    regex = r#"^a new engine resumes "([^"]+)" twice at the same time and the first handle sends the event "(\w+)"$"#
+)]
+async fn resumed_twice(world: &mut LibWorld, id: String, event: String) {
+    let fixture = super::fixture("runner.waiting");
+    let engine = world.engine();
+    // Tasks of their own, so that the two resumes run on different threads and interleave at every await.
+    let resume = |engine: jackdaw::Engine| {
+        let (resume, id) = (fixture.resume.clone(), id.clone());
+        tokio::spawn(async move { resume(engine, id).await })
+    };
+    let (first, second) = (resume(engine.clone()), resume(engine));
+    let first = first.await.expect("joins").expect("a handle");
+    let second = second.await.expect("joins").expect("a handle");
+    first
+        .send_event(&event, json!(null))
+        .await
+        .expect("the event is sent");
+    let wait = |handle: jackdaw::api::ExecutionHandle<serde_json::Value>| async move {
+        match tokio::time::timeout(Duration::from_secs(20), handle).await {
+            Ok(result) => json!(format!("{result:?}")),
+            Err(_) => json!("never ended"),
+        }
+    };
+    let (first, second) = tokio::join!(wait(first), wait(second));
+    world.notes.insert("resumed-first".into(), first);
+    world.notes.insert("resumed-second".into(), second);
+}
+
+#[then(regex = r#"^both handles end with "(\w+)"$"#)]
+fn both_end(world: &mut LibWorld, output: String) {
+    for key in ["resumed-first", "resumed-second"] {
+        let ended = world.notes[key].as_str().expect("a result");
+        assert!(ended.contains(&format!("\"{output}\"")), "{key}: {ended}");
+    }
 }

@@ -823,6 +823,9 @@ pub(crate) struct Shared {
     pub clock: SharedClock,
     pub codec: Option<Arc<dyn super::codec::PayloadCodec>>,
     instances: Mutex<HashMap<String, Arc<InstanceCore>>>,
+    /// One gate for each instance being launched: a launch awaits (the store, the lease) between looking for the
+    /// instance and listing it, so without a gate two launches of one id would both start it.
+    launching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     running: Mutex<Vec<JoinHandle<()>>>,
     index: tokio::sync::Mutex<()>,
     /// Serializes starts by id, so two concurrent `execute_with_id` calls create one instance.
@@ -992,6 +995,26 @@ impl Drop for ActiveTask {
     }
 }
 
+/// A launch's turn for its instance (see [`Shared::launch_gate`]). The gate leaves the map when nobody else waits.
+struct LaunchGate<'a> {
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+    shared: &'a Shared,
+    id: String,
+}
+
+impl Drop for LaunchGate<'_> {
+    fn drop(&mut self) {
+        let mut launching = lock(&self.shared.launching);
+        // The guard still holds its reference, which makes two with the map's: a waiter would make three.
+        if let Some(gate) = launching.get(&self.id)
+            && Arc::strong_count(gate) <= 2
+        {
+            launching.remove(&self.id);
+        }
+        drop(self.held.take());
+    }
+}
+
 impl Drop for Shared {
     /// Dropping the engine abandons its instances: they are stopped without a terminal record, so a new engine over
     /// the same store can resume them.
@@ -1041,6 +1064,7 @@ impl Shared {
             clock,
             codec,
             instances: Mutex::new(HashMap::new()),
+            launching: Mutex::new(HashMap::new()),
             running: Mutex::new(Vec::new()),
             index: tokio::sync::Mutex::new(()),
             starts: tokio::sync::Mutex::new(()),
@@ -1066,6 +1090,16 @@ impl Shared {
     /// The instance if it is running in this engine.
     pub(crate) fn instance(&self, id: &str) -> Option<Arc<InstanceCore>> {
         lock(&self.instances).get(id).cloned()
+    }
+
+    /// Waits for the turn to launch instance `id`, which lasts until the returned guard is dropped.
+    async fn launch_gate(&self, id: &str) -> LaunchGate<'_> {
+        let gate = Arc::clone(lock(&self.launching).entry(id.to_string()).or_default());
+        LaunchGate {
+            held: Some(gate.lock_owned().await),
+            shared: self,
+            id: id.to_string(),
+        }
     }
 
     /// Lists the instance as running here. Before its task is spawned: the task forgets it when it ends, which it may do
@@ -1458,6 +1492,11 @@ impl Shared {
         journal: Journal,
         parent: super::observe::Parent,
     ) -> Result<Launched, Error> {
+        if let Some(core) = self.instance(&id) {
+            return Ok(Launched { core });
+        }
+        // Look again once it is this launch's turn: the one before may have started the instance.
+        let _gate = self.launch_gate(&id).await;
         if let Some(core) = self.instance(&id) {
             return Ok(Launched { core });
         }
