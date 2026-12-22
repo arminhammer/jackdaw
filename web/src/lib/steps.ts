@@ -10,6 +10,8 @@ export interface Step {
 	startedAt: string | null;
 	endedAt: string | null;
 	retries: number;
+	/** What the task was called with. */
+	input?: unknown;
 	result?: unknown;
 	error?: string;
 }
@@ -64,7 +66,8 @@ export function timeline(events: RunEvent[], ended: boolean): Entry[] {
 					state: 'running',
 					startedAt: event.at,
 					endedAt: null,
-					retries: 0
+					retries: 0,
+					input: event.data
 				};
 				entries.push(step);
 				open.push(step);
@@ -94,4 +97,12 @@ export function timeline(events: RunEvent[], ended: boolean): Entry[] {
 	}
 	if (ended) for (const step of open) step.state = 'unfinished';
 	return entries;
+}
+
+/** The steps at these places among the run's steps (counting only steps), without the events about the run. */
+export function only(entries: Entry[], places: number[] | null): Entry[] {
+	if (places === null) return entries;
+	const wanted = new Set(places);
+	let place = -1;
+	return entries.filter((entry) => entry.type === 'step' && wanted.has(++place));
 }

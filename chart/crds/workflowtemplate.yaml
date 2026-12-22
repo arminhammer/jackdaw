@@ -1,0 +1,201 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workflowtemplates.jackdaw.dev
+spec:
+  group: jackdaw.dev
+  names:
+    kind: WorkflowTemplate
+    plural: workflowtemplates
+    shortNames:
+    - wft
+    singular: workflowtemplate
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.workflow
+      name: Workflow
+      type: string
+    - jsonPath: .spec.version
+      name: Version
+      type: string
+    - jsonPath: .status.desiredReplicas
+      name: Desired
+      type: integer
+    - jsonPath: .status.readyReplicas
+      name: Ready
+      type: integer
+    - jsonPath: .status.schemaKnown
+      name: Schema
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for WorkflowTemplateSpec via `CustomResource`
+        properties:
+          spec:
+            description: What a workflow is, and the pool of workers that runs it.
+            properties:
+              pool:
+                description: The pool of workers that runs it.
+                properties:
+                  args:
+                    description: Arguments for the worker.
+                    items:
+                      type: string
+                    nullable: true
+                    type: array
+                  command:
+                    description: A command to run instead of the image's entrypoint.
+                    items:
+                      type: string
+                    nullable: true
+                    type: array
+                  idleTimeoutSeconds:
+                    default: 300
+                    description: How long the pool has had no pending or running runs before it scales down to `minReplicas`.
+                    format: uint64
+                    minimum: 0.0
+                    type: integer
+                  image:
+                    description: |-
+                      The worker image: a program that connects to `DATABASE_URL`, registers the workflow and serves runs. A tag from
+                      the dynamic registry works.
+                    type: string
+                  maxReplicas:
+                    default: 10
+                    description: The most workers.
+                    format: uint32
+                    minimum: 0.0
+                    type: integer
+                  minReplicas:
+                    default: 0
+                    description: The fewest workers. `0` scales to zero when idle; `1` or more keeps workers warm, with no cold start.
+                    format: uint32
+                    minimum: 0.0
+                    type: integer
+                  podLabels:
+                    additionalProperties:
+                      type: string
+                    description: Extra labels for the workers' pods.
+                    type: object
+                  resources:
+                    description: CPU and memory of each worker.
+                    nullable: true
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims, that are used by this container.
+
+                          This field depends on the DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: Name must match the name of one entry in pod.spec.resourceClaims of the Pod where this field is used. It makes that resource available inside a container.
+                              type: string
+                            request:
+                              description: Request is the name chosen for a request in the referenced claim. If empty, everything from the claim is made available, otherwise only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                      limits:
+                        additionalProperties:
+                          description: "Quantity is a fixed-point representation of a number. It provides convenient marshaling/unmarshaling in JSON and YAML, in addition to String() and AsInt64() accessors.\n\nThe serialization format is:\n\n``` <quantity>        ::= <signedNumber><suffix>\n\n\t(Note that <suffix> may be empty, from the \"\" case in <decimalSI>.)\n\n<digit>           ::= 0 | 1 | ... | 9 <digits>          ::= <digit> | <digit><digits> <number>          ::= <digits> | <digits>.<digits> | <digits>. | .<digits> <sign>            ::= \"+\" | \"-\" <signedNumber>    ::= <number> | <sign><number> <suffix>          ::= <binarySI> | <decimalExponent> | <decimalSI> <binarySI>        ::= Ki | Mi | Gi | Ti | Pi | Ei\n\n\t(International System of units; See: http://physics.nist.gov/cuu/Units/binary.html)\n\n<decimalSI>       ::= m | \"\" | k | M | G | T | P | E\n\n\t(Note that 1024 = 1Ki but 1000 = 1k; I didn't choose the capitalization.)\n\n<decimalExponent> ::= \"e\" <signedNumber> | \"E\" <signedNumber> ```\n\nNo matter which of the three exponent forms is used, no quantity may represent a number greater than 2^63-1 in magnitude, nor may it have more than 3 decimal places. Numbers larger or more precise will be capped or rounded up. (E.g.: 0.1m will rounded up to 1m.) This may be extended in the future if we require larger or smaller quantities.\n\nWhen a Quantity is parsed from a string, it will remember the type of suffix it had, and will use the same type again when it is serialized.\n\nBefore serializing, Quantity will be put in \"canonical form\". This means that Exponent/suffix will be adjusted up or down (with a corresponding increase or decrease in Mantissa) such that:\n\n- No precision is lost - No fractional digits will be emitted - The exponent (or suffix) is as large as possible.\n\nThe sign will be omitted unless the number is negative.\n\nExamples:\n\n- 1.5 will be serialized as \"1500m\" - 1.5Gi will be serialized as \"1536Mi\"\n\nNote that the quantity will NEVER be internally represented by a floating point number. That is the whole point of this exercise.\n\nNon-canonical values will still parse as long as they are well formed, but will be re-emitted in their canonical form. (So always use canonical form, or don't diff.)\n\nThis format is intended to make it difficult to use these numbers without writing some sort of special handling code in the hopes that that will cause implementors to also use a fixed point implementation."
+                          x-kubernetes-int-or-string: true
+                        description: 'Limits describes the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/'
+                        type: object
+                      requests:
+                        additionalProperties:
+                          description: "Quantity is a fixed-point representation of a number. It provides convenient marshaling/unmarshaling in JSON and YAML, in addition to String() and AsInt64() accessors.\n\nThe serialization format is:\n\n``` <quantity>        ::= <signedNumber><suffix>\n\n\t(Note that <suffix> may be empty, from the \"\" case in <decimalSI>.)\n\n<digit>           ::= 0 | 1 | ... | 9 <digits>          ::= <digit> | <digit><digits> <number>          ::= <digits> | <digits>.<digits> | <digits>. | .<digits> <sign>            ::= \"+\" | \"-\" <signedNumber>    ::= <number> | <sign><number> <suffix>          ::= <binarySI> | <decimalExponent> | <decimalSI> <binarySI>        ::= Ki | Mi | Gi | Ti | Pi | Ei\n\n\t(International System of units; See: http://physics.nist.gov/cuu/Units/binary.html)\n\n<decimalSI>       ::= m | \"\" | k | M | G | T | P | E\n\n\t(Note that 1024 = 1Ki but 1000 = 1k; I didn't choose the capitalization.)\n\n<decimalExponent> ::= \"e\" <signedNumber> | \"E\" <signedNumber> ```\n\nNo matter which of the three exponent forms is used, no quantity may represent a number greater than 2^63-1 in magnitude, nor may it have more than 3 decimal places. Numbers larger or more precise will be capped or rounded up. (E.g.: 0.1m will rounded up to 1m.) This may be extended in the future if we require larger or smaller quantities.\n\nWhen a Quantity is parsed from a string, it will remember the type of suffix it had, and will use the same type again when it is serialized.\n\nBefore serializing, Quantity will be put in \"canonical form\". This means that Exponent/suffix will be adjusted up or down (with a corresponding increase or decrease in Mantissa) such that:\n\n- No precision is lost - No fractional digits will be emitted - The exponent (or suffix) is as large as possible.\n\nThe sign will be omitted unless the number is negative.\n\nExamples:\n\n- 1.5 will be serialized as \"1500m\" - 1.5Gi will be serialized as \"1536Mi\"\n\nNote that the quantity will NEVER be internally represented by a floating point number. That is the whole point of this exercise.\n\nNon-canonical values will still parse as long as they are well formed, but will be re-emitted in their canonical form. (So always use canonical form, or don't diff.)\n\nThis format is intended to make it difficult to use these numbers without writing some sort of special handling code in the hopes that that will cause implementors to also use a fixed point implementation."
+                          x-kubernetes-int-or-string: true
+                        description: 'Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/'
+                        type: object
+                    type: object
+                  runsPerReplica:
+                    default: 20
+                    description: How many runs one worker is expected to hold at once.
+                    format: uint32
+                    minimum: 0.0
+                    type: integer
+                  serviceAccountName:
+                    description: The ServiceAccount of the workers.
+                    nullable: true
+                    type: string
+                  startupLeadSeconds:
+                    default: 30
+                    description: |-
+                      How long before a parked run's timer is due a worker is started for it, so that it is ready when the timer fires.
+                      Only matters for pools that scale to zero with runs waiting on timers.
+                    format: uint64
+                    minimum: 0.0
+                    type: integer
+                required:
+                - image
+                type: object
+              version:
+                description: 'The version of the workflow that runs of this template use. Required: there is no discovery.'
+                type: string
+              workflow:
+                description: 'The workflow, as `namespace/name`: what its worker registers.'
+                type: string
+            required:
+            - pool
+            - version
+            - workflow
+            type: object
+          status:
+            description: What the pool controller has found out and done.
+            nullable: true
+            properties:
+              desiredReplicas:
+                default: 0
+                description: How many workers the controller asked for.
+                format: uint32
+                minimum: 0.0
+                type: integer
+              inputSchema:
+                description: |-
+                  The input schema (JSON Schema, as text) the workflow's workers last published. It stays after they are gone,
+                  because runs are validated against it while the pool is at zero.
+                nullable: true
+                type: string
+              lastActiveTime:
+                description: When a run of this workflow was last pending or running (RFC 3339), to within a minute.
+                nullable: true
+                type: string
+              message:
+                description: |-
+                  What is wrong with the template, if anything. Written as `null` when nothing is: the status goes out as a merge
+                  patch, which clears a field only when it is `null`, not when it is left out.
+                nullable: true
+                type: string
+              nextWakeTime:
+                description: |-
+                  When the first run that waits on a timer with no worker holding it is due (RFC 3339). Written as `null` when
+                  there is none, so that a merge patch clears it.
+                nullable: true
+                type: string
+              readyReplicas:
+                default: 0
+                description: How many of them are ready.
+                format: uint32
+                minimum: 0.0
+                type: integer
+              schemaKnown:
+                default: false
+                description: Whether the input schema of the workflow is known. Runs are refused until it is.
+                type: boolean
+            type: object
+        required:
+        - spec
+        title: WorkflowTemplate
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -2,13 +2,15 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, ApiError, workflowKey, workflowName, type RunDetails, type RunEvent } from '#lib/api.ts';
+	import InputEditor from '#lib/components/InputEditor.svelte';
 	import Modal from '#lib/components/Modal.svelte';
+	import RunGraph from '#lib/components/RunGraph.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { clockTime, dateTime, plainError, pretty, since, span } from '#lib/format.ts';
 	import { live } from '#lib/live.svelte.ts';
 	import { skeleton } from '#lib/schema.ts';
 	import { isActive } from '#lib/status.ts';
-	import { timeline, type Entry, type Step } from '#lib/steps.ts';
+	import { only, timeline, type Entry, type Step } from '#lib/steps.ts';
 
 	const id = $derived(page.params.id ?? '');
 
@@ -19,7 +21,8 @@
 
 	let dialog = $state<'signal' | 'cancel' | 'delete' | null>(null);
 	let signalName = $state('');
-	let argument = $state('null');
+	let argument = $state<unknown>(null);
+	let argumentInvalid = $state(false);
 	let busy = $state(false);
 	let actionError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
@@ -63,6 +66,9 @@
 
 	const ended = $derived(run ? !isActive(run.status) : false);
 	const entries = $derived(timeline(events, ended));
+	/** The steps the graph's chosen node stands for, or null for all of the timeline. */
+	let places = $state<number[] | null>(null);
+	const shown = $derived(only(entries, places));
 	const outcome = $derived(
 		[...events].reverse().find((e) => ['WorkflowCompleted', 'WorkflowFailed'].includes(e.kind))
 	);
@@ -84,9 +90,12 @@
 		if (run.deletion_requested_at) return 'Being cancelled so that it can be deleted.';
 		switch (run.status) {
 			case 'pending':
-				return workflow
-					? 'Waiting for a worker to pick it up.'
-					: `No live worker registers ${workflowKey(run.workflow)}. It waits until one does.`;
+				if (workflow) return 'Waiting for a worker to pick it up.';
+				return live.templates.some(
+					(t) => t.workflow === workflowName(run!.workflow) && t.version === run!.workflow.version
+				)
+					? 'Waiting for a worker. The pool of its template starts one.'
+					: `No live worker registers ${workflowKey(run.workflow)}, and no template runs it. It waits until one does.`;
 			case 'running':
 				if (inFlight.length) return `Running ${inFlight.map((s) => s.task).join(', ')}.`;
 				if (run.timers.length) return 'Waiting on a timer.';
@@ -133,9 +142,11 @@
 		dialog = which;
 	}
 
+	const signalSchema = $derived(workflow?.signals.find((s) => s.name === signalName)?.schema);
+
 	function fillArgument() {
-		const signal = workflow?.signals.find((s) => s.name === signalName);
-		argument = pretty(signal ? skeleton(signal.schema) : null);
+		argument = skeleton(signalSchema);
+		argumentInvalid = false;
 	}
 
 	async function act(action: () => Promise<string>) {
@@ -154,13 +165,7 @@
 	const send = (event: SubmitEvent) => {
 		event.preventDefault();
 		act(async () => {
-			let value: unknown;
-			try {
-				value = JSON.parse(argument);
-			} catch {
-				throw new Error('The argument is not valid JSON.');
-			}
-			await api.signal(id, signalName, value);
+			await api.signal(id, signalName, argument);
 			return `Signal ${signalName} sent.`;
 		});
 	};
@@ -226,18 +231,25 @@
 		</section>
 	{/if}
 
+	<RunGraph
+		steps={entries.filter((e): e is Step => e.type === 'step')}
+		onselect={(chosen) => (places = chosen)}
+	/>
+
 	<div class="columns">
 		<section aria-label="What happened">
 			<h2>What happened</h2>
 			<ol class="timeline">
-				<li>
-					<span class="node state-pending" aria-hidden="true">◌</span>
-					<div class="item plain">
-						<strong>Submitted</strong>
-						<span class="muted">{dateTime(run.started_at)}</span>
-					</div>
-				</li>
-				{#each entries as entry, index (key(entry, index))}
+				{#if places === null}
+					<li>
+						<span class="node state-pending" aria-hidden="true">◌</span>
+						<div class="item plain">
+							<strong>Submitted</strong>
+							<span class="muted">{dateTime(run.started_at)}</span>
+						</div>
+					</li>
+				{/if}
+				{#each shown as entry, index (key(entry, index))}
 					<li>
 						{#if entry.type === 'step'}
 							<span class="node state-{stepTone[entry.state]}" aria-hidden="true">
@@ -254,12 +266,37 @@
 								</div>
 								{#if entry.state === 'running'}<div class="stripe marching"></div>{/if}
 								{#if entry.error}<pre>{plainError(entry.error)}</pre>{/if}
+								{#if entry.input !== undefined && entry.input !== null}
+									<details class="input" open={places?.length === 1}>
+										<summary>Input</summary>
+										<pre>{pretty(entry.input)}</pre>
+									</details>
+								{/if}
 								{#if entry.result !== undefined && entry.result !== null}
-									<details>
+									<details class="result" open={places?.length === 1}>
 										<summary>Result</summary>
 										<pre>{pretty(entry.result)}</pre>
 									</details>
+								{:else if entry.state === 'running'}
+									<p class="muted">No result yet.</p>
 								{/if}
+								<details class="context" open={places?.length === 1}>
+									<summary>Context</summary>
+									<dl>
+										<dt>Run</dt>
+										<dd class="mono">{run.id}</dd>
+										<dt>Workflow</dt>
+										<dd class="mono">{workflowName(run.workflow)}</dd>
+										<dt>Started</dt>
+										<dd>{entry.startedAt ? dateTime(entry.startedAt) : 'not recorded'}</dd>
+										{#if entry.endedAt}
+											<dt>Ended</dt>
+											<dd>{dateTime(entry.endedAt)}</dd>
+										{/if}
+										<dt>Attempts</dt>
+										<dd>{entry.retries + 1}</dd>
+									</dl>
+								</details>
 							</div>
 						{:else}
 							<span class="node small" aria-hidden="true">•</span>
@@ -335,12 +372,16 @@
 					</p>
 				{/if}
 			</div>
-			<div>
-				<label for="argument">Argument (JSON)</label>
-				<textarea id="argument" rows="6" bind:value={argument}></textarea>
-			</div>
+			{#key signalName}
+				<InputEditor
+					schema={signalSchema}
+					bind:value={argument}
+					bind:invalid={argumentInvalid}
+					label="Argument"
+				/>
+			{/key}
 			{#if actionError}<p class="banner" role="alert">{actionError}</p>{/if}
-			<button class="btn purple" disabled={busy || !signalName}>Send</button>
+			<button class="btn purple" disabled={busy || !signalName || argumentInvalid}>Send</button>
 		</form>
 	</Modal>
 {:else if dialog === 'cancel'}

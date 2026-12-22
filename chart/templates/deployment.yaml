@@ -35,7 +35,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "jackdaw.serviceAccountName" . }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: true
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- if .Values.postgresql.enabled }}
@@ -52,8 +52,22 @@ spec:
             {{- include "jackdaw.databaseEnv" . | nindent 12 }}
             - name: JACKDAW_LISTEN
               value: "0.0.0.0:8080"
+            # The namespace whose templates and runs it serves, and where the workers' Deployments are made.
+            - name: JACKDAW_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            # What the workers' pods read DATABASE_URL from.
+            - name: JACKDAW_WORKER_DATABASE_SECRET
+              value: {{ include "jackdaw.databaseSecretName" . | quote }}
+            - name: JACKDAW_WORKER_DATABASE_SECRET_KEY
+              value: {{ include "jackdaw.databaseSecretKey" . | quote }}
             - name: JACKDAW_MCP_ALLOWED_HOSTS
               value: {{ concat $hosts .Values.mcp.extraAllowedHosts | join "," | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: JACKDAW_TLS_CERT
+              value: /etc/jackdaw/tls/tls.crt
+            - name: JACKDAW_TLS_KEY
+              value: /etc/jackdaw/tls/tls.key
+            {{- end }}
             - name: RUST_LOG
               value: {{ .Values.logLevel | quote }}
             {{- with .Values.env }}
@@ -68,14 +82,32 @@ spec:
             httpGet:
               path: /v1/changes
               port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
           livenessProbe:
             httpGet:
               path: /api
               port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
+          {{- if .Values.tls.enabled }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/jackdaw/tls
+              readOnly: true
+          {{- end }}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if .Values.tls.enabled }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "jackdaw.tlsSecretName" . }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

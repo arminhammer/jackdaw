@@ -11,8 +11,31 @@ The workspace publishes three crates with the same version: `jackdaw-wf` (the li
 
 The next release is 0.4.0 (the workspace version is already 0.4.0).
 
+### Added
+
+- The run page draws the shape of a run (forks and joins, read from when its steps ran) with graphfu's WebAssembly layout,
+  when the UI was built with it (`GRAPHFU_DIR=… mise run graphfu`). Without it the page shows its timeline only.
+- The shape is live and interactive: nodes are green when done, red when failed, blue while running and yellow when left
+  unfinished, and the edges into a running step move. Clicking a node narrows the timeline to its steps (a task that
+  ran many times is one node, such as `process_shard ×500`).
+- A step shows what it was called with, what it returned and its context. `TaskStarted` events now record the task's
+  input (`Event::TaskStarted::input`, `RunEvent::data`); runs recorded before show no input.
+- The templates page draws the shape of each workflow, from its newest finished run.
+- `chart/kcl`: a [KCL](https://www.kcl-lang.io/) package that types `WorkflowTemplate`s and the chart's values. Its models are
+  generated from the CRDs and checked against them (`mise run kcl:test`, and a CI job); the schemas add the rules the CRDs
+  and `values.yaml` cannot state, and `invalid/` proves that wrong inputs are refused.
+
 ### Changed
 
+- **Breaking (`jackdaw-operator` and its Helm chart):** workers are no longer deployed by hand. The chart's `workers` list
+  is gone, and a `WorkflowRun` names a `WorkflowTemplate` (`spec.templateRef`) instead of a workflow (`spec.workflow`
+  and `spec.version` are refused). A new `WorkflowTemplate` CRD (`jackdaw.dev/v1alpha1`, in `chart/crds/`) names a
+  worker image and the size of its pool, and a pool controller in the server creates that pool as a Deployment and
+  scales it between `minReplicas` and `maxReplicas` from the runs waiting for it, down to zero when idle. The server now
+  calls the Kubernetes API (a namespaced Role, in the release namespace) and needs `JACKDAW_WORKER_DATABASE_SECRET`
+  in a cluster. Runs are validated against the input schema that the template keeps in its status, so they are
+  accepted while the pool is at zero. `api::router` takes a `Templates` source. A run, as read, shows the workflow and
+  version under `status`, and its template under `spec.templateRef`.
 - Development tasks and tools are managed with [mise](https://mise.jdx.dev) (`mise.toml`) instead of `just`:
   `just <recipe>` is now `mise run <task>`.
 - **Breaking:** every workflow input, and the argument of every `#[signal]` and `#[update]`, must implement
@@ -36,6 +59,27 @@ The next release is 0.4.0 (the workspace version is already 0.4.0).
 
 ### Added
 
+- **WorkTasks.** In a cluster the operator runs each attempt that leaves a worker in a Pod of its own: the worker records the attempt in the store (`PersistenceProvider::enqueue_task_attempt` and its siblings, the `task_attempts` table, new in the in-memory, SQLite and PostgreSQL stores) and waits; the operator makes a `WorkTask` (`kubectl get worktasks`) and a Pod, which runs the attempt and writes the answer. `RemoteMode::Kubernetes`, `JACKDAW_REMOTE=kubernetes` (set by the pool controller), `Engine::run_task_attempt`, `Control::task_attempts` and `Control::fail_task_attempt`. A Pod that fails without an answer is a retryable failure. The chart installs the `WorkTask` CRD and grants the server `worktasks` and `pods` in its namespace.
+
+- **Fan-outs that leave the worker.** The items of `ctx.for_each` run in a child process of the same program when the engine serves runs (`Engine::serve`), so one item that crashes or runs out of memory does not take the worker down, and the step's retry policy runs it again. `.local()` keeps a fan-out in the worker; `.remote()` on a step sends a single call out. `EngineBuilder::remote_mode`, `RemoteMode` and `JACKDAW_REMOTE` choose the context; `Engine::run_task_if_requested` is for programs that do not serve. An engine that does not serve is unchanged.
+
+- `jackdaw-operator`: the `pipeline_worker` example (`mise run build-pipeline-worker`), a workflow of `analytics/pipeline` with seven durable tasks, two forks (`try_join!`, and `for_each` with a concurrency limit) and a join, which takes about ten seconds with its defaults.
+
+- Web UI: the input of a run and the argument of a signal are edited in a **form** laid out from the JSON Schema (text, number with its limits, checkbox, dropdown for an enum, nested objects, lists with add and remove, optional properties, `no value` for a nullable one, a variant picker for `oneOf`), with a JSON view to switch to. Parts the form cannot lay out (maps, tuples) are JSON fields; without a schema, only JSON is offered.
+
+- `jackdaw-operator`, web UI: the **Templates** page replaces Workflows. It lists the `WorkflowTemplate`s with their pool (ready, scaled to zero), the message of the pool controller and the input schema that outlives the workers, and starts a run through the `WorkflowRun` API, so the input is validated and a pool at zero starts a worker. The server serves them at `GET /v1/templates`; `Templates` gained `list`, and `TemplateInfo` is new.
+
+- `jackdaw-operator`: runs with an id that has no namespace (the generated ones, such as those started from the web UI) are `WorkflowRun`s of the namespace the server serves, so `kubectl` and k9s show them too. `api::Options` gained `namespace`.
+
+- **Parking.** `EngineBuilder::park_idle_after(idle)` lets a worker (`Engine::serve`) let go of the runs it claimed once
+  they have had no step working for `idle` and wait only for a durable timer (due later than `idle`) or a signal. A
+  parked run has no owner and is not offered to workers until its timer is due or a message for it arrives, and then any
+  worker resumes it from its journal. So a pool of workers can be stopped while runs sleep. New
+  `PersistenceProvider::{supports_parking, park, claim_summary}` (defaults: no parking), implemented for the in-memory,
+  SQLite and PostgreSQL stores with no schema change, `Engine::claim_summary`, `Control::demand` and
+  `server::RunDemand`, and `WorkflowId::key` is public. `post_message` wakes a parked run.
+- `jackdaw-operator`: `WorkflowTemplate` `pool.startupLeadSeconds` (default 30) and `status.nextWakeTime`, and scale to
+  zero with parked runs.
 - `Engine::submit` records a request to run a workflow, by `WorkflowId` and a JSON input, without running it. The
   instance is `Status::Pending` until an engine on the same store that registers the workflow claims it. The submitting
   engine need not register the workflow. An id that exists for the same workflow records nothing (`created: false`).

@@ -56,6 +56,7 @@ jobs:
           cargo set-version --workspace --bump patch
           version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           sed -i "s/^version: .*/version: $version/; s/^appVersion: .*/appVersion: \"$version\"/" chart/Chart.yaml
+          sed -i "s/^version = .*/version = \"$version\"/" chart/kcl/kcl.mod
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Open the PR

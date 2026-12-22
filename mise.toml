@@ -14,6 +14,8 @@ cargo-zigbuild = "latest"
 cargo-deny = "latest"
 cargo-binstall = "latest" # so that `cargo:` tools download a binary instead of compiling
 "cargo:cargo-semver-checks" = "latest"
+# Typed manifests and Helm values (chart/kcl)
+kcl = "0.13"
 # Pre-commit hooks
 prek = "latest"
 
@@ -322,6 +324,46 @@ ls -lh target/aarch64-unknown-linux-musl/release/jackdaw 2>/dev/null || echo "  
 ls -lh target/universal-apple-darwin/release/jackdaw 2>/dev/null || echo "  universal-apple-darwin: not built"
 '''
 
+[tasks.crd]
+description = "Regenerate the CRDs that the chart installs (chart/crds/workflowtemplate.yaml and worktask.yaml)"
+run = ["cargo run -q -p jackdaw-operator --locked --example crd -- workflowtemplate > chart/crds/workflowtemplate.yaml", "cargo run -q -p jackdaw-operator --locked --example crd -- worktask > chart/crds/worktask.yaml"]
+
+[tasks."kcl:models"]
+description = "Regenerate the KCL models of the CRDs (chart/kcl/models); run `mise run crd` first when a CRD changed"
+run = "chart/kcl/scripts/models.sh"
+
+[tasks."kcl:test"]
+description = "Test chart/kcl: the models match the CRDs, the examples render, each file in invalid/ is refused for its reason, Helm accepts the values"
+run = "chart/kcl/scripts/check.sh"
+
+[tasks."kcl:render"]
+description = "Print a typed example of chart/kcl/examples as YAML: order, pipeline (WorkflowTemplates) or values-k3s (Helm values)"
+usage = 'arg "[example]" default="order" help="a file of chart/kcl/examples, without .k"'
+run = 'cd chart/kcl && kcl run "examples/${usage_example}.k"'
+
+[tasks."kcl:apply"]
+description = "Apply a typed WorkflowTemplate example to the cluster of your kubeconfig (order or pipeline)"
+usage = 'arg "[example]" default="order" help="a WorkflowTemplate file of chart/kcl/examples, without .k"'
+run = 'mise run kcl:render "${usage_example}" | kubectl apply -f -'
+
+[tasks."kcl:install"]
+description = "helm upgrade --install the chart into the jackdaw namespace, with the typed values of an example"
+usage = 'arg "[example]" default="values-k3s" help="a values file of chart/kcl/examples, without .k"'
+run = """
+values="$(mktemp)"
+trap 'rm -f "$values"' EXIT
+mise run kcl:render "${usage_example}" > "$values"
+helm upgrade --install jackdaw chart --namespace jackdaw --create-namespace -f "$values"
+"""
+
+[tasks.build-pipeline-worker]
+description = "Build the example pipeline worker (jackdaw-operator/examples/pipeline_worker) as a static Linux x86_64 binary"
+run = "cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p jackdaw-operator --example pipeline_worker"
+
+[tasks.build-order-worker]
+description = "Build the example worker (jackdaw-operator/examples/order_worker.rs) as a static Linux x86_64 binary"
+run = "cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p jackdaw-operator --example order_worker"
+
 # ============================================================================
 # Docker builds (Linux cross-compilation)
 # ============================================================================
@@ -409,6 +451,89 @@ ls -lh ./target/universal-apple-darwin/release/jackdaw
 ]
 
 # ============================================================================
+# Podman builds (same as the Docker ones, without buildx)
+# ============================================================================
+
+[tasks.podman-build]
+description = "Build the CLI image with Podman for the current platform"
+run = "podman build -f jackdaw-cli/Dockerfile -t jackdaw:latest ."
+
+[tasks.podman-build-multiplatform]
+description = "Build the CLI image with Podman for amd64 and arm64, as one manifest list"
+# Foreign platforms need qemu-user-static on the host.
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+podman manifest rm jackdaw:latest 2>/dev/null || true
+podman build -f jackdaw-cli/Dockerfile --platform linux/amd64,linux/arm64 --manifest jackdaw:latest .
+'''
+
+[tasks.podman-build-push]
+description = "Build and push the multi-platform CLI image with Podman"
+run = [
+    { task = "podman-build-multiplatform" },
+    "podman manifest push --all jackdaw:latest docker://jackdaw:latest",
+]
+
+[tasks.podman-build-linux-amd64]
+description = "Build the Linux x86_64 binary in Podman"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Building Linux x86_64 binary in Podman..."
+podman build -f jackdaw-cli/Dockerfile --platform linux/amd64 --target builder -t jackdaw-builder:linux-amd64 .
+echo "Extracting binary..."
+mkdir -p dist
+podman rm -f jackdaw-extract >/dev/null 2>&1 || true
+podman create --name jackdaw-extract jackdaw-builder:linux-amd64
+podman cp jackdaw-extract:/out/jackdaw ./dist/jackdaw-linux-amd64
+podman rm jackdaw-extract
+echo "Linux x86_64 binary ready: ./dist/jackdaw-linux-amd64"
+ls -lh ./dist/jackdaw-linux-amd64
+file ./dist/jackdaw-linux-amd64
+'''
+
+[tasks.podman-build-linux-arm64]
+description = "Build the Linux ARM64 binary in Podman"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Building Linux ARM64 binary in Podman..."
+podman build -f jackdaw-cli/Dockerfile --platform linux/arm64 --target builder -t jackdaw-builder:linux-arm64 .
+echo "Extracting binary..."
+mkdir -p dist
+podman rm -f jackdaw-extract >/dev/null 2>&1 || true
+podman create --name jackdaw-extract jackdaw-builder:linux-arm64
+podman cp jackdaw-extract:/out/jackdaw ./dist/jackdaw-linux-arm64
+podman rm jackdaw-extract
+echo "Linux ARM64 binary ready: ./dist/jackdaw-linux-arm64"
+ls -lh ./dist/jackdaw-linux-arm64
+file ./dist/jackdaw-linux-arm64
+'''
+
+[tasks.podman-build-linux]
+description = "Build both Linux binaries in Podman"
+# One after the other: both use a container named jackdaw-extract.
+run = [
+    { task = "podman-build-linux-amd64" },
+    { task = "podman-build-linux-arm64" },
+    '''
+echo ""
+echo "All Linux binaries built:"
+ls -lh ./dist/jackdaw-linux-*
+''',
+]
+
+[tasks.podman-build-operator]
+description = "Build the operator (server) image with Podman, for the Helm chart"
+run = "podman build -f jackdaw-operator/Dockerfile -t jackdaw-operator:${JACKDAW_OPERATOR_TAG:-latest} ."
+
+[tasks.podman-import-k3s]
+description = "Load the operator image into the local k3s containerd (needs sudo)"
+depends = ["podman-build-operator"]
+run = "podman save jackdaw-operator:${JACKDAW_OPERATOR_TAG:-latest} | sudo k3s ctr images import -"
+
+# ============================================================================
 # Web UI and publishing
 # ============================================================================
 
@@ -446,3 +571,9 @@ cargo publish --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackd
 echo "✓ Published to crates.io"
 ''',
 ]
+
+# graphfu is a private repository, so its WebAssembly module is built on the machine that builds the UI and is never
+# committed. Without it the run page shows its timeline only. `GRAPHFU_DIR` is a checkout of graphfu.
+[tasks.graphfu]
+description = "Build graphfu's WebAssembly module into the web UI (GRAPHFU_DIR is a graphfu checkout)"
+run = "wasm-pack build \"${GRAPHFU_DIR:?set GRAPHFU_DIR to a graphfu checkout}/crates/graphfu\" --release --target web --out-dir \"$PWD/web/src/lib/graphfu\" --no-default-features && rm -f web/src/lib/graphfu/.gitignore && sed -i '1i // @ts-nocheck' web/src/lib/graphfu/graphfu.js"

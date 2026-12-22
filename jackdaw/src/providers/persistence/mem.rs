@@ -1,7 +1,7 @@
 //! A store in process memory, lost when the process ends. Several engines in one process can share it (it supports leases).
 use crate::persistence::{
-    Change, IndexedCount, IndexedRun, JournalRecord, Lease, PersistenceProvider, Result, RunKey,
-    RunQuery,
+    Change, ClaimSummary, IndexedCount, IndexedRun, JournalRecord, Lease, PersistenceProvider,
+    Result, RunKey, RunQuery, parked_forever,
 };
 use crate::workflow::{WorkflowCheckpoint, WorkflowEvent};
 use async_trait::async_trait;
@@ -17,6 +17,7 @@ pub struct InMemoryPersistence {
     leases: Arc<Mutex<HashMap<String, Lease>>>,
     offered: Arc<Mutex<HashMap<String, String>>>,
     messages: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    attempts: Arc<Mutex<Vec<crate::persistence::TaskAttempt>>>,
     changes: Arc<Mutex<Feed>>,
 }
 
@@ -42,6 +43,7 @@ impl Default for InMemoryPersistence {
             leases: Arc::new(Mutex::new(HashMap::new())),
             offered: Arc::new(Mutex::new(HashMap::new())),
             messages: Arc::new(Mutex::new(Vec::new())),
+            attempts: Arc::new(Mutex::new(Vec::new())),
             changes: Arc::new(Mutex::new(Feed::default())),
         }
     }
@@ -312,6 +314,110 @@ impl PersistenceProvider for InMemoryPersistence {
         Ok(())
     }
 
+    fn supports_task_attempts(&self) -> bool {
+        true
+    }
+
+    async fn enqueue_task_attempt(&self, attempt: &crate::persistence::TaskAttempt) -> Result<()> {
+        let mut attempts = lock(&self.attempts);
+        if !attempts.iter().any(|a| a.id == attempt.id) {
+            attempts.push(attempt.clone());
+        }
+        Ok(())
+    }
+
+    async fn get_task_attempt(&self, id: &str) -> Result<Option<crate::persistence::TaskAttempt>> {
+        Ok(lock(&self.attempts).iter().find(|a| a.id == id).cloned())
+    }
+
+    async fn finish_task_attempt(&self, id: &str, reply: &serde_json::Value) -> Result<bool> {
+        let mut attempts = lock(&self.attempts);
+        Ok(attempts
+            .iter_mut()
+            .find(|a| a.id == id && a.reply.is_none())
+            .map(|a| a.reply = Some(reply.clone()))
+            .is_some())
+    }
+
+    async fn list_task_attempts(&self) -> Result<Vec<crate::persistence::TaskAttempt>> {
+        let mut attempts = lock(&self.attempts).clone();
+        attempts.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(attempts)
+    }
+
+    async fn remove_task_attempt(&self, id: &str) -> Result<()> {
+        lock(&self.attempts).retain(|a| a.id != id);
+        Ok(())
+    }
+
+    fn supports_parking(&self) -> bool {
+        true
+    }
+
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        if let Some(lease) = lock(&self.leases)
+            .get_mut(instance_id)
+            .filter(|lease| lease.owner == owner)
+        {
+            // A message that is already waiting for the instance wakes it: nobody would read it before the wake time.
+            let waiting = lock(&self.messages).iter().any(|(id, _)| id == instance_id);
+            *lease = Lease {
+                owner: String::new(),
+                expires_at: if waiting {
+                    chrono::DateTime::UNIX_EPOCH
+                } else {
+                    wake_at.unwrap_or_else(parked_forever)
+                },
+            };
+        }
+        Ok(())
+    }
+
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<Vec<ClaimSummary>>> {
+        let leases = lock(&self.leases);
+        let mut by_workflow: BTreeMap<String, ClaimSummary> = BTreeMap::new();
+        for (id, workflow) in lock(&self.offered).iter() {
+            if !workflows.contains(workflow) {
+                continue;
+            }
+            let tally = by_workflow
+                .entry(workflow.clone())
+                .or_insert_with(|| ClaimSummary {
+                    workflow: workflow.clone(),
+                    ready: 0,
+                    held: 0,
+                    parked: 0,
+                    next_wake: None,
+                });
+            match leases.get(id) {
+                Some(lease) if lease.expires_at > now && lease.owner.is_empty() => {
+                    tally.parked = tally.parked.saturating_add(1);
+                    if lease.expires_at < parked_forever() {
+                        tally.next_wake = Some(
+                            tally
+                                .next_wake
+                                .map_or(lease.expires_at, |first| first.min(lease.expires_at)),
+                        );
+                    }
+                }
+                Some(lease) if lease.expires_at > now => {
+                    tally.held = tally.held.saturating_add(1);
+                }
+                _ => tally.ready = tally.ready.saturating_add(1),
+            }
+        }
+        Ok(Some(by_workflow.into_values().collect()))
+    }
+
     async fn list_claimable(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -333,7 +439,16 @@ impl PersistenceProvider for InMemoryPersistence {
     }
 
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {
+        // The message first, then the wake: a park that sees no message has then not happened yet, and the wake that
+        // follows finds the instance parked.
         lock(&self.messages).push((instance_id.to_string(), message));
+        // A parked instance (no owner, a wake time ahead) is claimable now.
+        if let Some(lease) = lock(&self.leases)
+            .get_mut(instance_id)
+            .filter(|lease| lease.owner.is_empty())
+        {
+            lease.expires_at = chrono::DateTime::UNIX_EPOCH;
+        }
         Ok(())
     }
 

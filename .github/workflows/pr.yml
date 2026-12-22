@@ -160,6 +160,25 @@ jobs:
           done
           ! helm template test chart 2> /dev/null
 
+  # The KCL package that types the chart's values and the WorkflowTemplates: its models must match the CRDs.
+  kcl:
+    name: KCL manifests and values
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Install KCL
+        uses: jdx/mise-action@v5
+        with:
+          install_args: kcl
+
+      - name: Check the models, the examples and the rules
+        run: chart/kcl/scripts/check.sh
+
   # Builds the images and installs the chart in a one-node Kubernetes cluster run as a testcontainer.
   kind:
     name: Helm chart in Kubernetes

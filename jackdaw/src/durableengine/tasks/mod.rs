@@ -163,6 +163,7 @@ impl DurableEngine {
             .save_event(crate::workflow::WorkflowEvent::TaskStarted {
                 instance_id: ctx.metadata.instance_id.clone(),
                 task_name: task_name.to_string(),
+                input: None,
                 timestamp: task_start_time,
             })
             .await?;

@@ -163,6 +163,40 @@ fn push_conditions(sql: &mut QueryBuilder<Sqlite>, query: &RunQuery) {
     }
 }
 
+type AttemptRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    Option<String>,
+    i64,
+);
+
+fn attempt_of(row: AttemptRow) -> Result<crate::persistence::TaskAttempt> {
+    let (id, task, workflow, version, instance_id, attempt, idempotency_key, input, reply, created) =
+        row;
+    Ok(crate::persistence::TaskAttempt {
+        id,
+        task,
+        workflow,
+        version,
+        instance_id,
+        attempt: u32::try_from(attempt).unwrap_or(u32::MAX),
+        idempotency_key,
+        input: serde_json::from_str(&input).context(SerializationSnafu)?,
+        reply: reply
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .context(SerializationSnafu)?,
+        created_at: chrono::DateTime::from_timestamp_micros(created)
+            .unwrap_or(chrono::DateTime::UNIX_EPOCH),
+    })
+}
+
 #[async_trait]
 impl PersistenceProvider for SqlitePersistence {
     async fn save_event(&self, event: WorkflowEvent) -> Result<()> {
@@ -623,6 +657,168 @@ impl PersistenceProvider for SqlitePersistence {
         Ok(())
     }
 
+    fn supports_task_attempts(&self) -> bool {
+        true
+    }
+
+    async fn enqueue_task_attempt(&self, attempt: &crate::persistence::TaskAttempt) -> Result<()> {
+        let input = serde_json::to_string(&attempt.input).context(SerializationSnafu)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO task_attempts \
+             (id, task, workflow, version, instance_id, attempt, idempotency_key, input, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&attempt.id)
+        .bind(&attempt.task)
+        .bind(&attempt.workflow)
+        .bind(&attempt.version)
+        .bind(&attempt.instance_id)
+        .bind(i64::from(attempt.attempt))
+        .bind(&attempt.idempotency_key)
+        .bind(input)
+        .bind(attempt.created_at.timestamp_micros())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to record a task attempt: {e}"),
+        })?;
+        Ok(())
+    }
+
+    async fn get_task_attempt(&self, id: &str) -> Result<Option<crate::persistence::TaskAttempt>> {
+        let row: Option<AttemptRow> = sqlx::query_as(
+            "SELECT id, task, workflow, version, instance_id, attempt, idempotency_key, input, reply, created_at FROM task_attempts WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to read a task attempt: {e}"),
+        })?;
+        row.map(attempt_of).transpose()
+    }
+
+    async fn finish_task_attempt(&self, id: &str, reply: &serde_json::Value) -> Result<bool> {
+        let reply = serde_json::to_string(reply).context(SerializationSnafu)?;
+        let done = sqlx::query("UPDATE task_attempts SET reply = ? WHERE id = ? AND reply IS NULL")
+            .bind(reply)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to answer a task attempt: {e}"),
+            })?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn list_task_attempts(&self) -> Result<Vec<crate::persistence::TaskAttempt>> {
+        let rows: Vec<AttemptRow> = sqlx::query_as(
+            "SELECT id, task, workflow, version, instance_id, attempt, idempotency_key, input, reply, created_at FROM task_attempts ORDER BY created_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to list task attempts: {e}"),
+        })?;
+        rows.into_iter().map(attempt_of).collect()
+    }
+
+    async fn remove_task_attempt(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM task_attempts WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to remove a task attempt: {e}"),
+            })?;
+        Ok(())
+    }
+
+    fn supports_parking(&self) -> bool {
+        true
+    }
+
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        let until = wake_at.map_or(crate::persistence::PARKED_FOREVER_MILLIS, |at| {
+            at.timestamp_millis()
+        });
+        sqlx::query(
+            "UPDATE workflow_leases SET owner = '', expires_at = ? WHERE instance_id = ? AND owner = ?",
+        )
+        .bind(until)
+        .bind(instance_id)
+        .bind(owner)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to park an instance: {e}"),
+        })?;
+        // A message that is already waiting for the instance wakes it: nobody would read it before the wake time.
+        sqlx::query(
+            "UPDATE workflow_leases SET expires_at = 0 WHERE instance_id = ? AND owner = '' AND expires_at > 0 \
+             AND EXISTS (SELECT 1 FROM workflow_messages WHERE instance_id = ?)",
+        )
+        .bind(instance_id)
+        .bind(instance_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to wake a parked instance: {e}"),
+        })?;
+        Ok(())
+    }
+
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<Vec<crate::persistence::ClaimSummary>>> {
+        if workflows.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let marks = vec!["?"; workflows.len()].join(", ");
+        let forever = crate::persistence::PARKED_FOREVER_MILLIS;
+        // `marks` is only question marks, and `forever` a number, never input.
+        let sql = format!(
+            "SELECT workflow, \
+               COALESCE(SUM(expires_at <= ?), 0), \
+               COALESCE(SUM(expires_at > ? AND owner <> ''), 0), \
+               COALESCE(SUM(expires_at > ? AND owner = ''), 0), \
+               MIN(CASE WHEN expires_at > ? AND owner = '' AND expires_at < {forever} THEN expires_at END) \
+             FROM workflow_leases WHERE workflow IN ({marks}) GROUP BY workflow ORDER BY workflow"
+        );
+        let at = now.timestamp_millis();
+        let mut query =
+            sqlx::query_as::<_, (String, i64, i64, i64, Option<i64>)>(sqlx::AssertSqlSafe(sql))
+                .bind(at)
+                .bind(at)
+                .bind(at)
+                .bind(at);
+        for workflow in workflows {
+            query = query.bind(workflow);
+        }
+        let rows = query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::Database {
+                message: format!("Failed to summarize the offered instances: {e}"),
+            })?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|(workflow, ready, held, parked, next)| {
+                    crate::persistence::ClaimSummary::from_counts(
+                        workflow, ready, held, parked, next,
+                    )
+                })
+                .collect(),
+        ))
+    }
+
     async fn list_claimable(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -662,6 +858,17 @@ impl PersistenceProvider for SqlitePersistence {
             .map_err(|e| Error::Database {
                 message: format!("Failed to post a message: {e}"),
             })?;
+        // The message first, then the wake: a park that does not see the message has not happened yet, and the wake
+        // finds the instance parked. A parked instance (no owner, a wake time ahead) is claimable now.
+        sqlx::query(
+            "UPDATE workflow_leases SET expires_at = 0 WHERE instance_id = ? AND owner = '' AND expires_at > 0",
+        )
+        .bind(instance_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::Database {
+            message: format!("Failed to wake an instance: {e}"),
+        })?;
         Ok(())
     }
 
@@ -724,6 +931,7 @@ mod tests {
         let event2 = WorkflowEvent::TaskStarted {
             instance_id: instance_id.to_string(),
             task_name: "task1".to_string(),
+            input: None,
             timestamp: Utc::now(),
         };
 

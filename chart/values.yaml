@@ -1,5 +1,5 @@
-# The server has no authentication and no TLS. Anyone who can reach its Service can start, signal, cancel and delete
-# runs. The Service is cluster-internal by default; reach it with `kubectl port-forward`.
+# The server has no authentication. Anyone who can reach its Service can start, signal, cancel and delete runs. The
+# Service is cluster-internal by default; reach it with `kubectl port-forward`. TLS is optional (`tls`).
 
 image:
   repository: ghcr.io/arminhammer/jackdaw-operator
@@ -37,28 +37,94 @@ service:
   type: ClusterIP
   port: 8080
 
+# Serve HTTPS. Without it the server speaks plain HTTP.
+tls:
+  enabled: false
+  # Days a generated certificate (and its CA) is valid. Renewing means deleting the `<release>-tls` Secret, upgrading,
+  # and restarting the server: it reads the certificate once.
+  validityDays: 3650
+  # Let cert-manager (installed by you) issue the certificate from a self-signed CA, instead of Helm generating one
+  # with `genCA`. It renews it; the server still needs a restart to load it.
+  certManager:
+    enabled: false
+
+# Register the `WorkflowRun` API (runs.jackdaw.dev) with the cluster's API server, so that `kubectl get workflowruns`
+# works. Needs `tls.enabled`. Cluster users are authenticated and authorized by the API server first (RBAC), but the
+# server does not check that a request came through it yet: whoever reaches the Service directly is not checked.
+# Cluster-scoped: only one release per cluster can register it.
+apiService:
+  enabled: false
+
 # The /mcp endpoint answers only requests for host names it knows: the loopback names and the Service's names. Add the
 # names of anything else clients reach it by.
 mcp:
   extraAllowedHosts: []
+
+# A dynamic OCI registry (https://github.com/arminhammer/dynamic-oci-registry): every binary in a folder is served as a
+# container image (a base image plus one layer with the binary), with no build or push. Put a static binary into the
+# folder and `<registry>/<file name>` can be pulled. It is read-only and has NO AUTHENTICATION and no TLS. Its image is
+# not published yet: build it and push it to a registry your cluster can pull from.
+registry:
+  enabled: false
+  image:
+    repository: ghcr.io/arminhammer/dynamic-oci-registry
+    tag: latest
+    pullPolicy: IfNotPresent
+  # The image that the binaries are layered on. The ELF architecture of a binary picks the matching platform of it.
+  base:
+    image: docker.io/library/alpine:3.20
+    # A Secret with `username` and `password`, for a private base registry.
+    existingSecret: ""
+  # The folder of binaries. Without persistence it is empty again after a restart.
+  binaries:
+    persistence:
+      enabled: true
+      size: 1Gi
+      storageClass: ""
+      # A claim you manage, used instead of one made by the chart. The chart's own is deleted with the release.
+      existingClaim: ""
+  # The base image layers it fetched. Without persistence they are fetched again after a restart.
+  cache:
+    persistence:
+      enabled: false
+      size: 1Gi
+      storageClass: ""
+  service:
+    # Pulling needs a name or address that the nodes can reach, which a cluster-internal Service name is not: see
+    # README.md. NodePort publishes it on every node.
+    type: ClusterIP
+    port: 5000
+    nodePort: ""
+  env: []
+  resources: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    # Makes the volumes writable for that user, and the binaries folder for the group that copies into it.
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
 
 # The server's log filter (RUST_LOG).
 logLevel: info
 # Further environment variables of the server.
 env: []
 
-# Your workers: the programs with your workflows in them. Runs wait until a worker registers their workflow. Each entry
-# becomes a Deployment with DATABASE_URL set. See README.md for what the program must do.
-workers: []
-#  - name: orders
-#    image: ghcr.io/you/orders-worker:1.0.0
-#    replicas: 2
-#    command: []
-#    args: []
-#    env: []
-#    resources: {}
-#    terminationGracePeriodSeconds: 30
+# Workers are not listed here. A `WorkflowTemplate` (kubectl apply, see README.md) names a worker image and the size of its
+# pool, and the server creates that pool as a Deployment and scales it between `minReplicas` and `maxReplicas` from the
+# runs waiting for it, down to zero when idle. The workers read the database URL from the Secret of this release.
 
+# The server calls the Kubernetes API (it reads WorkflowTemplates and manages their worker Deployments, in this release's
+# namespace only), so its token is mounted. Pool pods do not get one.
 serviceAccount:
   create: true
   name: ""

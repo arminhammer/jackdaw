@@ -7,7 +7,9 @@
 <h1>Workers</h1>
 
 {#if live.workers.length === 0}
-	<div class="banner">No worker is serving. Pending runs wait until one is.</div>
+	<div class="banner">
+		No worker is running. A template whose pool is at zero starts one when a run is waiting for it.
+	</div>
 {:else}
 	<section class="grid">
 		{#each live.workers as worker (worker.engine_id)}

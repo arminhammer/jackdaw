@@ -152,6 +152,52 @@ impl PersistenceProvider for LeaseFence {
         self.inner.yield_lease(instance_id, owner).await
     }
 
+    fn supports_task_attempts(&self) -> bool {
+        self.inner.supports_task_attempts()
+    }
+
+    async fn enqueue_task_attempt(&self, attempt: &crate::persistence::TaskAttempt) -> Result<()> {
+        self.inner.enqueue_task_attempt(attempt).await
+    }
+
+    async fn get_task_attempt(&self, id: &str) -> Result<Option<crate::persistence::TaskAttempt>> {
+        self.inner.get_task_attempt(id).await
+    }
+
+    async fn finish_task_attempt(&self, id: &str, reply: &serde_json::Value) -> Result<bool> {
+        self.inner.finish_task_attempt(id, reply).await
+    }
+
+    async fn list_task_attempts(&self) -> Result<Vec<crate::persistence::TaskAttempt>> {
+        self.inner.list_task_attempts().await
+    }
+
+    async fn remove_task_attempt(&self, id: &str) -> Result<()> {
+        self.inner.remove_task_attempt(id).await
+    }
+
+    fn supports_parking(&self) -> bool {
+        self.inner.supports_parking()
+    }
+
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        super::runtime::lock(&self.held).remove(instance_id);
+        self.inner.park(instance_id, owner, wake_at).await
+    }
+
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Option<Vec<crate::persistence::ClaimSummary>>> {
+        self.inner.claim_summary(workflows, now).await
+    }
+
     async fn list_claimable(
         &self,
         now: DateTime<Utc>,
@@ -323,6 +369,51 @@ impl PersistenceProvider for CodecStore {
 
     async fn yield_lease(&self, instance_id: &str, owner: &str) -> Result<()> {
         self.inner.yield_lease(instance_id, owner).await
+    }
+
+    fn supports_task_attempts(&self) -> bool {
+        self.inner.supports_task_attempts()
+    }
+
+    async fn enqueue_task_attempt(&self, attempt: &crate::persistence::TaskAttempt) -> Result<()> {
+        self.inner.enqueue_task_attempt(attempt).await
+    }
+
+    async fn get_task_attempt(&self, id: &str) -> Result<Option<crate::persistence::TaskAttempt>> {
+        self.inner.get_task_attempt(id).await
+    }
+
+    async fn finish_task_attempt(&self, id: &str, reply: &serde_json::Value) -> Result<bool> {
+        self.inner.finish_task_attempt(id, reply).await
+    }
+
+    async fn list_task_attempts(&self) -> Result<Vec<crate::persistence::TaskAttempt>> {
+        self.inner.list_task_attempts().await
+    }
+
+    async fn remove_task_attempt(&self, id: &str) -> Result<()> {
+        self.inner.remove_task_attempt(id).await
+    }
+
+    fn supports_parking(&self) -> bool {
+        self.inner.supports_parking()
+    }
+
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        self.inner.park(instance_id, owner, wake_at).await
+    }
+
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Option<Vec<crate::persistence::ClaimSummary>>> {
+        self.inner.claim_summary(workflows, now).await
     }
 
     async fn list_claimable(

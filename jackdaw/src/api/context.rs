@@ -5,7 +5,7 @@
 //! `join_all` safe to use: replay does not depend on poll order.
 use super::error::{Error, Fault, StepError, WorkflowResult};
 use super::runtime::{InstanceCore, StepExec, StepSpec};
-use super::task::{BoxFuture, Retry, TaskDef, TaskOptions};
+use super::task::{BoxFuture, Placement, Retry, TaskDef, TaskOptions};
 #[cfg(feature = "yaml")]
 use super::workflow::Workflow;
 use super::workflow::{RunTarget, Runnable, WorkflowDef};
@@ -177,6 +177,9 @@ impl<W: Send + 'static> WorkflowContext<W> {
     }
 
     /// Runs `task` once for each item, in order, and collects the outputs. Sequential unless `.concurrency(n)` is set.
+    ///
+    /// The items are a fan-out: in a worker that serves runs (`Engine::serve`) each one runs in a child process, or in
+    /// whatever the context says (see [`RemoteMode`](super::RemoteMode)); `.local()` keeps them in the worker.
     #[track_caller]
     pub fn for_each<T: TaskDef>(&self, items: &[T::In], task: T) -> ForEach<T::Out> {
         let location = Location::caller();
@@ -442,6 +445,23 @@ impl<Out> Step<Out> {
         self
     }
 
+    /// Runs the task outside the worker's process (see [`RemoteMode`](super::RemoteMode)), even though it is a single
+    /// call and not a branch of a fan-out. Nothing changes if the engine runs remote tasks in the worker.
+    ///
+    /// A step with a [`heartbeat_timeout`](Self::heartbeat_timeout) stays in the worker: only there can it be heard.
+    #[must_use]
+    pub fn remote(mut self) -> Self {
+        self.options.placement = Placement::Remote;
+        self
+    }
+
+    /// Runs the task in the worker's process, whatever the engine does with tasks that fan out.
+    #[must_use]
+    pub fn local(mut self) -> Self {
+        self.options.placement = Placement::Local;
+        self
+    }
+
     /// Runs the step even if the instance is cancelled, for clean-up such as releasing a reservation. Other steps
     /// fail with [`StepError::Cancelled`] once the instance is cancelled.
     #[must_use]
@@ -493,6 +513,7 @@ pub struct ForEach<Out> {
     core: Arc<InstanceCore>,
     specs: Vec<StepSpec>,
     concurrency: usize,
+    placement: Placement,
     failed: Option<StepError>,
     running: Option<BoxFuture<'static, Result<Vec<Value>, StepError>>>,
     _out: PhantomData<fn() -> Out>,
@@ -504,6 +525,7 @@ impl<Out> ForEach<Out> {
             core,
             specs,
             concurrency: 1,
+            placement: Placement::FanOut,
             failed: None,
             running: None,
             _out: PhantomData,
@@ -522,6 +544,14 @@ impl<Out> ForEach<Out> {
         self.concurrency = limit.max(1);
         self
     }
+
+    /// Runs every item in the worker's process, instead of where the engine runs the branches of a fan-out (a child
+    /// process, see [`RemoteMode`](super::RemoteMode)). Worth it when the items are too small to be worth a process.
+    #[must_use]
+    pub fn local(mut self) -> Self {
+        self.placement = Placement::Local;
+        self
+    }
 }
 
 impl<Out: DeserializeOwned> Future for ForEach<Out> {
@@ -534,7 +564,12 @@ impl<Out: DeserializeOwned> Future for ForEach<Out> {
         }
         if this.running.is_none() {
             let core = Arc::clone(&this.core);
-            let specs = std::mem::take(&mut this.specs);
+            let mut specs = std::mem::take(&mut this.specs);
+            for spec in &mut specs {
+                if let StepExec::Task { options, .. } = &mut spec.exec {
+                    options.placement = this.placement;
+                }
+            }
             let limit = this.concurrency;
             this.running = Some(Box::pin(async move {
                 futures::stream::iter(specs)

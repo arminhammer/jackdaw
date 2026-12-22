@@ -497,6 +497,22 @@ pub struct TaskOptions {
     pub(crate) cache: Option<bool>,
     /// Fails an attempt that goes this long without a heartbeat.
     pub(crate) heartbeat_timeout: Option<Duration>,
+    /// Where the attempt runs (see [`RemoteMode`](super::RemoteMode)).
+    pub(crate) placement: Placement,
+}
+
+/// Whether a call of a task may leave the worker's process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// A single call: in the worker.
+    #[default]
+    Call,
+    /// A branch of a fan-out: out of process if the engine runs remote tasks.
+    FanOut,
+    /// In the worker, whatever the engine does with fan-outs.
+    Local,
+    /// Out of process if the engine runs remote tasks, even for a single call.
+    Remote,
 }
 
 impl TaskOptions {

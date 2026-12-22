@@ -1,0 +1,83 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: worktasks.jackdaw.dev
+spec:
+  group: jackdaw.dev
+  names:
+    kind: WorkTask
+    plural: worktasks
+    shortNames:
+    - wt
+    singular: worktask
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.task
+      name: Task
+      type: string
+    - jsonPath: .spec.run
+      name: Run
+      type: string
+    - jsonPath: .spec.attempt
+      name: Attempt
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.podName
+      name: Pod
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for WorkTaskSpec via `CustomResource`
+        properties:
+          spec:
+            description: One attempt of a task, as a resource. It is made and removed by the operator; its spec does not change.
+            properties:
+              attempt:
+                description: The attempt number of the step, from 1.
+                format: uint32
+                minimum: 0.0
+                type: integer
+              run:
+                description: The run (the workflow instance) that asked for it.
+                type: string
+              task:
+                description: The task, by its registered name.
+                type: string
+              template:
+                description: The `WorkflowTemplate` whose pool image runs it.
+                type: string
+            required:
+            - attempt
+            - run
+            - task
+            - template
+            type: object
+          status:
+            description: Where an attempt stands.
+            nullable: true
+            properties:
+              message:
+                description: Why it failed, if it did.
+                nullable: true
+                type: string
+              phase:
+                default: ''
+                description: '`Pending` (no Pod yet, or it has not started), `Running`, `Succeeded` or `Failed`.'
+                type: string
+              podName:
+                description: The Pod that runs it.
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: WorkTask
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

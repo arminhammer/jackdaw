@@ -70,3 +70,18 @@ CREATE TABLE IF NOT EXISTS workflow_changes (
 CREATE INDEX IF NOT EXISTS workflow_changes_started ON workflow_changes (started_at, instance_id);
 CREATE INDEX IF NOT EXISTS workflow_changes_status ON workflow_changes (status, started_at, instance_id);
 CREATE UNIQUE INDEX IF NOT EXISTS workflow_changes_revision ON workflow_changes (revision);
+
+-- Task attempts that run outside the worker: the worker writes one, a runner answers it
+CREATE TABLE IF NOT EXISTS task_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    task TEXT NOT NULL,
+    workflow TEXT NOT NULL,
+    version TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    input JSONB NOT NULL,
+    reply JSONB,
+    created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_attempts_created ON task_attempts (created_at, id);

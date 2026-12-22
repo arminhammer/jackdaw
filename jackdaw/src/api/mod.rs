@@ -24,6 +24,7 @@ mod limits;
 pub(crate) mod listener;
 pub(crate) mod observe;
 mod registry;
+mod remote;
 mod runtime;
 mod schedule;
 mod store;
@@ -63,6 +64,7 @@ pub use helpers::{Request, Response};
 #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
 pub use listener::Listener;
 pub use registry::{HandlerDescription, WorkerInfo, WorkflowCatalogEntry, WorkflowDescription};
+pub use remote::{REMOTE_ENV, RemoteMode, TASK_ENV};
 pub use schedule::{CatchUp, Cron, Overlap, Schedule};
 #[cfg(feature = "postgres")]
 pub use store::Postgres;

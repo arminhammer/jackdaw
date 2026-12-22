@@ -583,3 +583,48 @@ async fn a_worker_that_shuts_down_leaves_the_catalog() -> TestResult {
     assert_eq!(status, 201);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_control_plane_reports_what_the_runs_of_a_workflow_need_from_workers() -> TestResult {
+    use jackdaw::api::WorkflowId;
+    use jackdaw::server::Control as _;
+    let store: Arc<dyn PersistenceProvider> = Arc::new(InMemoryPersistence::new());
+    let build = |id: &str| {
+        Engine::builder()
+            .persistence(Arc::clone(&store))
+            .engine_id(id)
+            .lease(Duration::from_secs(60))
+            .poll_interval(Duration::from_millis(20))
+    };
+    let control = build("control").build()?;
+    let waiter = WorkflowId::of::<Waiter>();
+
+    // Submitted, and nobody to run it: it is ready to be claimed.
+    control.submit(&waiter, Some("w-1"), ()).await?;
+    let demand = control.demand(&waiter).await?;
+    assert_eq!((demand.ready, demand.held, demand.parked), (1, 0, 0));
+    assert_eq!(demand.next_wake, None);
+
+    // A worker that parks idle runs holds it, then lets it go.
+    let worker = build("worker")
+        .park_idle_after(Duration::from_millis(100))
+        .workflow::<Waiter>()
+        .build()?;
+    let serving = worker.clone();
+    tokio::spawn(async move { serving.serve().await });
+    for _ in 0..250 {
+        if control.demand(&waiter).await?.parked == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let demand = control.demand(&waiter).await?;
+    assert_eq!((demand.ready, demand.held, demand.parked), (0, 0, 1));
+
+    // Another workflow's runs are not counted.
+    assert_eq!(
+        control.demand(&WorkflowId::of::<Double>()).await?,
+        jackdaw::server::RunDemand::default()
+    );
+    Ok(())
+}

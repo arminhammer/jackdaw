@@ -30,9 +30,9 @@ use super::runtime::{
     replay_instance,
 };
 use super::store::Store;
-use super::task::{BoxFuture, RegisterTask, TaskDef, TaskOptions, TaskSet};
 #[cfg(feature = "yaml")]
-use super::task::{NativeTask, TaskContext};
+use super::task::NativeTask;
+use super::task::{BoxFuture, RegisterTask, TaskContext, TaskDef, TaskOptions, TaskSet};
 use super::workflow::{
     QueryRef, RunTarget, Runnable, SignalRef, UpdateRef, WorkflowDef, WorkflowId,
 };
@@ -251,6 +251,8 @@ pub struct EngineBuilder {
     #[cfg(feature = "yaml")]
     yaml_workflows: Vec<crate::dsl::workflow::WorkflowDefinition>,
     poll: std::time::Duration,
+    park_after: Option<std::time::Duration>,
+    remote: Option<super::remote::RemoteMode>,
     #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
     listeners: Vec<super::listener::Listener>,
     limits: Vec<(String, usize)>,
@@ -285,6 +287,8 @@ impl EngineBuilder {
             #[cfg(feature = "yaml")]
             yaml_workflows: Vec::new(),
             poll: std::time::Duration::from_secs(1),
+            park_after: None,
+            remote: None,
             #[cfg(any(feature = "http-listener", feature = "grpc-listener"))]
             listeners: Vec::new(),
             limits: Vec::new(),
@@ -364,6 +368,35 @@ impl EngineBuilder {
     #[must_use]
     pub fn poll_interval(mut self, interval: std::time::Duration) -> Self {
         self.poll = interval;
+        self
+    }
+
+    /// Lets a worker ([`Engine::serve`]) **park** the instances it claimed once they have been idle for `idle`: an
+    /// instance that has no step running, and waits only for a durable timer or a signal, gives up its lease and leaves
+    /// this engine's memory. Nothing holds it until a timer comes due or a message for it arrives; then the next worker
+    /// that looks claims it and resumes it from its journal, as after a crash. A worker with no instance to hold can
+    /// then be stopped, which is what lets a pool of workers scale to zero while runs sleep.
+    ///
+    /// An instance is not parked while a task or a child workflow is running, or when its timer is due within `idle`.
+    /// Only instances that `serve` claimed are parked, not those you start with `execute`, whose handle would end.
+    /// The default is not to park.
+    ///
+    /// Needs [`lease`](Self::lease) and a store that supports parking (the in-memory, SQLite and PostgreSQL ones do);
+    /// the build fails with `Error::Invalid` otherwise, or when `idle` is zero.
+    #[must_use]
+    pub fn park_idle_after(mut self, idle: std::time::Duration) -> Self {
+        self.park_after = Some(idle);
+        self
+    }
+
+    /// Where the branches of a fan-out (`ctx.for_each`) and the steps marked `.remote()` run.
+    ///
+    /// Without this, the mode named by `JACKDAW_REMOTE` is used, and without that, an engine that serves runs
+    /// (`Engine::serve`) runs them in a child process and any other engine in its own process. The program must
+    /// call `serve` or [`Engine::run_task_if_requested`], which is what the child does.
+    #[must_use]
+    pub fn remote_mode(mut self, mode: super::remote::RemoteMode) -> Self {
+        self.remote = Some(mode);
         self
     }
 
@@ -640,6 +673,26 @@ impl EngineBuilder {
         shared.payloads = super::observe::Payloads {
             max_bytes: self.trace_payloads,
         };
+        if let Some(mode) = self
+            .remote
+            .clone()
+            .map_or_else(super::remote::RemoteMode::from_env, |mode| Ok(Some(mode)))?
+        {
+            if mode == super::remote::RemoteMode::Kubernetes
+                && !shared.persistence.supports_task_attempts()
+            {
+                return Err(Error::invalid(
+                    "the `kubernetes` remote mode needs a store that keeps task attempts (the in-memory, SQLite and PostgreSQL stores do); the worker and the Pods must share it",
+                ));
+            }
+            // A fresh engine's cell is empty.
+            shared.remote_tasks.get_or_init(|| mode);
+        }
+        if self.park_after.is_some() && self.lease.is_none() {
+            return Err(Error::invalid(
+                "`park_idle_after` needs a `lease`: a parked instance is one that no engine holds",
+            ));
+        }
         if let Some(ttl) = self.lease {
             if ttl.is_zero() {
                 return Err(Error::invalid(
@@ -666,7 +719,18 @@ impl EngineBuilder {
                 owner,
                 ttl,
                 poll: self.poll,
+                park_after: self.park_after,
             });
+            if let Some(after) = self.park_after {
+                if !shared.persistence.supports_parking() {
+                    return Err(Error::invalid(
+                        "`park_idle_after` needs a store that supports parking (the in-memory, SQLite and PostgreSQL stores do)",
+                    ));
+                }
+                if after.is_zero() {
+                    return Err(Error::invalid("`park_idle_after` must be longer than zero"));
+                }
+            }
         }
         let shared = Arc::new(shared);
         super::runtime::register_on_store(&shared)?;
@@ -1015,7 +1079,15 @@ impl Engine {
             if launched.is_err() {
                 self.shared.yield_lease(&id).await;
             }
-            launched.map(|_| Some(resumed))
+            // An instance a worker claimed may be parked when it is idle (see `EngineBuilder::park_idle_after`).
+            launched.map(|launched| {
+                launched
+                    .core
+                    .parking
+                    .parkable
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Some(resumed)
+            })
         }
         .await;
         match started {
@@ -1117,6 +1189,14 @@ impl Engine {
     /// If the engine has no [`lease`](EngineBuilder::lease). A look that fails is logged and repeated at the next
     /// interval.
     pub async fn serve(&self) -> Result<(), Error> {
+        // A child process that was started for one attempt does that and ends.
+        if self.run_task_if_requested().await? {
+            return Ok(());
+        }
+        // A worker that serves runs can be started again as a task runner, so its fan-outs may leave its process.
+        self.shared
+            .remote_tasks
+            .get_or_init(super::remote::RemoteMode::subprocess);
         let Some(leasing) = self.shared.leasing.as_ref() else {
             return Err(Error::invalid(
                 "serve needs a lease: set `EngineBuilder::lease` so that workers do not start the same instance",
@@ -1149,6 +1229,9 @@ impl Engine {
             };
             if let Err(error) = result {
                 tracing::warn!(%error, "looking for instances to run failed; trying again");
+            }
+            if let Some(after) = leasing.park_after {
+                self.shared.park_idle(after).await;
             }
             tokio::time::sleep(poll).await;
         }
@@ -1944,6 +2027,34 @@ impl Engine {
         self.shared.cancel(id);
     }
 
+    /// What the offered runs of `workflow` need from workers: how many can be claimed now, how many a worker holds, and
+    /// how many wait parked (see [`EngineBuilder::park_idle_after`]). `None` when the store cannot say.
+    ///
+    /// # Errors
+    /// If the store cannot be read.
+    pub async fn claim_summary(
+        &self,
+        workflow: &WorkflowId,
+    ) -> Result<Option<crate::persistence::ClaimSummary>, Error> {
+        let summary = self
+            .shared
+            .persistence
+            .claim_summary(&[workflow.key()], self.shared.clock.now())
+            .await?;
+        Ok(summary.map(|found| {
+            found
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| crate::persistence::ClaimSummary {
+                    workflow: workflow.key(),
+                    ready: 0,
+                    held: 0,
+                    parked: 0,
+                    next_wake: None,
+                })
+        }))
+    }
+
     /// The workers on this engine's store that renewed their record recently, and the workflows each registers. A
     /// worker is an engine running [`serve`](Self::serve).
     ///
@@ -1951,6 +2062,42 @@ impl Engine {
     /// If the store cannot be read.
     pub async fn workers(&self) -> Result<Vec<super::WorkerInfo>, Error> {
         self.shared.live_workers().await
+    }
+
+    /// The task attempts that wait for a runner or are running (see `RemoteMode::Kubernetes`), oldest first.
+    ///
+    /// # Errors
+    /// If the store cannot be read.
+    pub async fn task_attempts(&self) -> Result<Vec<crate::persistence::TaskAttempt>, Error> {
+        self.shared
+            .persistence
+            .list_task_attempts()
+            .await
+            .map_err(Error::Persistence)
+    }
+
+    /// Answers the attempt `id` with a failure: what a control plane does when whatever ran it is gone. The failure is
+    /// retried by the step's retry policy if `retryable`. Returns whether this was the first answer.
+    ///
+    /// # Errors
+    /// If the store cannot be written.
+    pub async fn fail_task_attempt(
+        &self,
+        id: &str,
+        message: &str,
+        retryable: bool,
+    ) -> Result<bool, Error> {
+        let reply = super::remote::Reply::Failed {
+            fault: super::error::Fault::runtime(message),
+            retryable,
+            next_retry_delay_ms: None,
+        }
+        .to_value()?;
+        self.shared
+            .persistence
+            .finish_task_attempt(id, &reply)
+            .await
+            .map_err(Error::Persistence)
     }
 
     /// The workflows some live worker registers, with their input and signal schemas and how many workers register
@@ -2066,6 +2213,109 @@ impl Engine {
                 "the task's output does not match its type: {e}"
             )))
         })
+    }
+
+    /// Runs the one task attempt that this process was started for, if it was, and says whether it did.
+    ///
+    /// A worker starts a child process for each branch of a fan-out (see [`RemoteMode`](super::RemoteMode)): the same
+    /// program with `JACKDAW_TASK_ATTEMPT` set. [`serve`](Self::serve) does this first, so a program that serves needs
+    /// nothing more. One that does not call `serve` has to call this before it does anything else, and end when it
+    /// returns `true`.
+    ///
+    /// # Errors
+    /// If the request on stdin cannot be read, or its task is not registered.
+    #[cfg(target_family = "wasm")]
+    #[allow(clippy::unused_async)]
+    pub async fn run_task_if_requested(&self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    /// Runs the task attempt `id` from the store and records the answer: what a Pod made from a `WorkTask` does. The
+    /// answer, a result or the task's failure, is written even when the task fails; the first answer for an attempt
+    /// wins, so a duplicate runner changes nothing.
+    ///
+    /// # Errors
+    /// If the attempt does not exist (it was given up on), its task is not registered, or the store fails.
+    pub async fn run_task_attempt(&self, id: &str) -> Result<(), Error> {
+        let attempt = self
+            .shared
+            .persistence
+            .get_task_attempt(id)
+            .await
+            .map_err(Error::Persistence)?
+            .ok_or_else(|| Error::invalid(format!("the task attempt `{id}` does not exist")))?;
+        if attempt.reply.is_some() {
+            return Ok(());
+        }
+        let task = self
+            .shared
+            .registry
+            .tasks
+            .get(attempt.task.as_str())
+            .ok_or_else(|| {
+                Error::invalid(format!("no task named `{}` is registered", attempt.task))
+            })?
+            .clone();
+        let context = TaskContext::new(
+            &attempt.instance_id,
+            &attempt.task,
+            attempt.attempt,
+            attempt.idempotency_key,
+        );
+        let result = task.invoke(context, attempt.input, None).await;
+        let reply = super::remote::Reply::of(result).to_value()?;
+        self.shared
+            .persistence
+            .finish_task_attempt(id, &reply)
+            .await
+            .map_err(Error::Persistence)?;
+        Ok(())
+    }
+
+    /// Runs the one task attempt that this process was started for, if it was, and says whether it did.
+    ///
+    /// See the other build of this method.
+    ///
+    /// # Errors
+    /// If the request on stdin cannot be read, or its task is not registered.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn run_task_if_requested(&self) -> Result<bool, Error> {
+        use tokio::io::AsyncReadExt;
+        if std::env::var_os(super::remote::TASK_ENV).is_none() {
+            return Ok(false);
+        }
+        // Not on stdin: the value names an attempt in the store.
+        if let Ok(id) = std::env::var(super::remote::TASK_ENV)
+            && id != "stdio"
+        {
+            self.run_task_attempt(&id).await?;
+            return Ok(true);
+        }
+        let mut body = Vec::new();
+        tokio::io::stdin()
+            .read_to_end(&mut body)
+            .await
+            .map_err(|e| Error::invalid(format!("cannot read the task attempt from stdin: {e}")))?;
+        let request: super::remote::Request = serde_json::from_slice(&body)
+            .map_err(|e| Error::invalid(format!("the task attempt cannot be read: {e}")))?;
+        let task = self
+            .shared
+            .registry
+            .tasks
+            .get(request.task.as_str())
+            .ok_or_else(|| {
+                Error::invalid(format!("no task named `{}` is registered", request.task))
+            })?
+            .clone();
+        let context = TaskContext::new(
+            &request.instance_id,
+            &request.task,
+            request.attempt,
+            request.idempotency_key,
+        );
+        let result = task.invoke(context, request.input, None).await;
+        println!("{}", super::remote::Reply::of(result).line()?);
+        Ok(true)
     }
 
     /// Where the instance is in its life.

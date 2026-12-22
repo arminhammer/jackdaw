@@ -717,6 +717,15 @@ pub(crate) fn workflow_resumed(workflow: &WorkflowId) {
     let _ = workflow;
 }
 
+/// An idle instance was parked: no engine holds it until a timer or a message wakes it.
+pub(crate) fn instance_parked(workflow: &WorkflowId) {
+    #[cfg(feature = "metrics")]
+    metrics::counter!("jackdaw_workflows_parked_total", "workflow" => workflow_label(workflow))
+        .increment(1);
+    #[cfg(not(feature = "metrics"))]
+    let _ = workflow;
+}
+
 /// An instance ended with `result`, `elapsed` after this engine started (or resumed) it.
 pub(crate) fn workflow_ended(
     workflow: &WorkflowId,
@@ -1247,6 +1256,65 @@ impl crate::PersistenceProvider for TracedStore {
 
     async fn yield_lease(&self, instance_id: &str, owner: &str) -> crate::persistence::Result<()> {
         self.timed("yield_lease", self.inner.yield_lease(instance_id, owner))
+            .await
+    }
+
+    fn supports_task_attempts(&self) -> bool {
+        self.inner.supports_task_attempts()
+    }
+
+    async fn enqueue_task_attempt(
+        &self,
+        attempt: &crate::persistence::TaskAttempt,
+    ) -> crate::persistence::Result<()> {
+        self.inner.enqueue_task_attempt(attempt).await
+    }
+
+    async fn get_task_attempt(
+        &self,
+        id: &str,
+    ) -> crate::persistence::Result<Option<crate::persistence::TaskAttempt>> {
+        self.inner.get_task_attempt(id).await
+    }
+
+    async fn finish_task_attempt(
+        &self,
+        id: &str,
+        reply: &serde_json::Value,
+    ) -> crate::persistence::Result<bool> {
+        self.inner.finish_task_attempt(id, reply).await
+    }
+
+    async fn list_task_attempts(
+        &self,
+    ) -> crate::persistence::Result<Vec<crate::persistence::TaskAttempt>> {
+        self.inner.list_task_attempts().await
+    }
+
+    async fn remove_task_attempt(&self, id: &str) -> crate::persistence::Result<()> {
+        self.inner.remove_task_attempt(id).await
+    }
+
+    fn supports_parking(&self) -> bool {
+        self.inner.supports_parking()
+    }
+
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> crate::persistence::Result<()> {
+        self.timed("park", self.inner.park(instance_id, owner, wake_at))
+            .await
+    }
+
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::persistence::Result<Option<Vec<crate::persistence::ClaimSummary>>> {
+        self.timed("claim_summary", self.inner.claim_summary(workflows, now))
             .await
     }
 

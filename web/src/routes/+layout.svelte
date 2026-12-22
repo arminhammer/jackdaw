@@ -15,7 +15,7 @@
 
 	const links = [
 		{ href: '#/', label: 'Runs', here: (path: string) => path === '/' || path.startsWith('/runs') },
-		{ href: '#/workflows', label: 'Workflows', here: (path: string) => path === '/workflows' },
+		{ href: '#/templates', label: 'Templates', here: (path: string) => path === '/templates' },
 		{ href: '#/workers', label: 'Workers', here: (path: string) => path === '/workers' }
 	];
 	// With the hash router, the page's path is in the fragment.
