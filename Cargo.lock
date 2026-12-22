@@ -9,6 +9,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1257,6 +1258,17 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "fancy-regex"
 version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
@@ -1508,9 +1520,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1598,11 +1612,10 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "3.0.1"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5881e6505660c4aed7f51996c1de13aa09c1e9a61a09ab30132ed870bb26368"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
- "arraydeque",
  "smallvec",
 ]
 
@@ -2203,7 +2216,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "serde",
- "serde-saphyr 3.0.0",
+ "serde-saphyr 3.1.0",
  "serde_json",
  "snafu",
  "tempfile",
@@ -2223,7 +2236,7 @@ dependencies = [
  "futures",
  "hyper-util",
  "jackdaw-wf",
- "jsonschema",
+ "jsonschema 0.65.0",
  "k8s-openapi",
  "kube",
  "rcgen",
@@ -2269,7 +2282,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
- "jsonschema",
+ "jsonschema 0.66.1",
  "metrics",
  "metrics-util",
  "openapiv3-extended",
@@ -2286,7 +2299,7 @@ dependencies = [
  "rmcp",
  "schemars 1.2.3",
  "serde",
- "serde-saphyr 3.0.0",
+ "serde-saphyr 3.1.0",
  "serde_derive",
  "serde_json",
  "serial_test",
@@ -2570,6 +2583,35 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9bcaf4377b58ea1100d926fb8eb86426bd6ec2e2dba8fe6fd2ffcbebdbf4049"
+dependencies = [
+ "ahash",
+ "bytecount",
+ "data-encoding",
+ "email_address",
+ "fancy-regex 0.20.2",
+ "getrandom 0.3.4",
+ "itoa",
+ "jsonschema-graph 0.65.0",
+ "jsonschema-regex 0.65.0",
+ "jsonschema-value 0.65.0",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "percent-encoding",
+ "referencing 0.65.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "strum",
+ "unicode-general-category",
+ "uuid-simd",
+]
+
+[[package]]
+name = "jsonschema"
 version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c61a58bdc092eb91bc2b8753f82109b0a317b892cc74da6e56141375da9326b"
@@ -2578,16 +2620,16 @@ dependencies = [
  "bytecount",
  "data-encoding",
  "email_address",
- "fancy-regex",
+ "fancy-regex 0.21.0",
  "itoa",
- "jsonschema-graph",
- "jsonschema-regex",
- "jsonschema-value",
+ "jsonschema-graph 0.66.1",
+ "jsonschema-regex 0.66.1",
+ "jsonschema-value 0.66.1",
  "num-bigint",
  "num-integer",
  "num-traits",
  "percent-encoding",
- "referencing",
+ "referencing 0.66.1",
  "regex",
  "serde",
  "serde_json",
@@ -2598,14 +2640,35 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-graph"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b933a381d46fa64864c0f9ed8655bb9d57def0cd41345002e03364fca17f731"
+dependencies = [
+ "ahash",
+ "jsonschema-value 0.65.0",
+ "referencing 0.65.0",
+ "serde_json",
+]
+
+[[package]]
+name = "jsonschema-graph"
 version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad5e5b98294f58c524d65562fed8c6d50c6326f4d85bccebe2407e96a004a393"
 dependencies = [
  "ahash",
- "jsonschema-value",
- "referencing",
+ "jsonschema-value 0.66.1",
+ "referencing 0.66.1",
  "serde_json",
+]
+
+[[package]]
+name = "jsonschema-regex"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "723d58cb08051f479662f756ae2ed535afd0314bcc0381631f5a863c7d4268ed"
+dependencies = [
+ "regex-syntax",
 ]
 
 [[package]]
@@ -2615,6 +2678,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f85528c391db0b0197f06b8ebae6e75896619651f94af94d0328488bbda0cad5"
 dependencies = [
  "regex-syntax",
+]
+
+[[package]]
+name = "jsonschema-value"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bf0874ee12e88106e6ff7e09563af209e45a16deca387eac7cd54e30345cbe5"
+dependencies = [
+ "ahash",
+ "bytecount",
+ "getrandom 0.3.4",
+ "memchr",
+ "num-traits",
+ "serde_json",
+ "zmij",
 ]
 
 [[package]]
@@ -3924,6 +4002,23 @@ dependencies = [
 
 [[package]]
 name = "referencing"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78ac21c72f1472ef75c8e9dda4102edc47b74103543e22244bacd186f1e117a2"
+dependencies = [
+ "ahash",
+ "fluent-uri",
+ "getrandom 0.3.4",
+ "hashbrown 0.17.1",
+ "itoa",
+ "micromap",
+ "parking_lot",
+ "percent-encoding",
+ "serde_json",
+]
+
+[[package]]
+name = "referencing"
 version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcf808dd79a497cf7fac45f1035de324b0a5e2b1da251f63bc7aef1590e6fd5"
@@ -4069,9 +4164,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.13.0"
+version = "3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7"
+checksum = "7c873a454021a27fbfcb2f04c63f8d1fae9998d3f0b3eff277795ed78794ffcf"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4092,7 +4187,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2",
+ "serde_path_to_error",
  "sse-stream",
  "thiserror",
  "tokio",
@@ -4395,7 +4490,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser 2.2.0",
  "nohash-hasher",
@@ -4407,14 +4502,14 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "3.0.0"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc57e92db721674b093ae5f4381b58270e51703cb03c967c9b9cbb3a3195fe58"
+checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
- "granit-parser 3.0.1",
+ "granit-parser 3.1.1",
  "nohash-hasher",
  "num-traits",
  "serde_core",
@@ -5134,7 +5229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
