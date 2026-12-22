@@ -2071,6 +2071,17 @@ pub(crate) fn map_payloads(
             timestamp,
             duration_ms,
         },
+        Stored::TaskStarted {
+            instance_id,
+            task_name,
+            input,
+            timestamp,
+        } => Stored::TaskStarted {
+            instance_id,
+            task_name,
+            input: input.map(&f).transpose()?,
+            timestamp,
+        },
         Stored::WorkflowCompleted {
             instance_id,
             final_data,
@@ -2104,7 +2115,6 @@ pub(crate) fn map_payloads(
         },
         other @ (Stored::TaskEntered { .. }
         | Stored::TaskCreated { .. }
-        | Stored::TaskStarted { .. }
         | Stored::TaskRetried { .. }
         | Stored::WorkflowCorrelationStarted { .. }
         | Stored::WorkflowCorrelationCompleted { .. }

@@ -9,7 +9,7 @@ The workspace publishes three crates with the same version: `jackdaw-wf` (the li
 
 ## [Unreleased]
 
-The next release is 0.4.0 (the workspace version is already 0.4.0).
+The next release is 0.5.0 (the workspace version is already 0.5.0; 0.4.0 is published).
 
 ### Added
 
@@ -140,6 +140,10 @@ The next release is 0.4.0 (the workspace version is already 0.4.0).
 - `jackdaw::schemars`, a re-export of the crate. Its `chrono04` and `uuid1` features are on, so `DateTime<Utc>` and
   `Uuid` fields have schemas.
 - The `jackdaw-operator` crate (a skeleton), the home of the Kubernetes integration. See `jackdaw-operator/docs/design.md`.
+
+### Changed
+
+- The minimum supported Rust version is 1.95 (kube 5.2 fixes RUSTSEC-2026-0600).
 
 ## [0.3.0] - 2026-11-24
 

@@ -524,6 +524,14 @@ ls -lh ./dist/jackdaw-linux-*
 ''',
 ]
 
+[tasks.podman-build-examples]
+description = "Build the order and pipeline worker images with Podman and import both into local k3s (amd64, needs sudo)"
+run = "bash chart/kcl/scripts/publish-examples.sh"
+
+[tasks.test-podman-examples]
+description = "Check the example image tags and k3s import without Podman or sudo"
+run = "uv run --with behave behave jackdaw-operator/tests/images"
+
 [tasks.podman-build-operator]
 description = "Build the operator (server) image with Podman, for the Helm chart"
 run = "podman build -f jackdaw-operator/Dockerfile -t jackdaw-operator:${JACKDAW_OPERATOR_TAG:-latest} ."

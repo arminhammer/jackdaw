@@ -238,16 +238,16 @@ jobs:
 
       # Keep in sync with `rust-version` in the root Cargo.toml.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94
+        uses: dtolnay/rust-toolchain@1.95
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           key: msrv
 
-      # `+1.94` because rust-toolchain.toml would otherwise select the pinned development toolchain.
+      # `+1.95` because rust-toolchain.toml would otherwise select the pinned development toolchain.
       - name: Check the workspace on the MSRV
-        run: cargo +1.94 check --workspace --all-features --locked
+        run: cargo +1.95 check --workspace --all-features --locked
 
   deny:
     name: Licenses and sources

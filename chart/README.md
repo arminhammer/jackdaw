@@ -227,11 +227,19 @@ Everything runs through mise, which puts KCL on the path:
 
 ```sh
 mise run kcl:render order            # print the WorkflowTemplate as YAML (also: pipeline, values-k3s)
+mise run podman-build-examples       # build both worker images and import into local k3s
 mise run kcl:apply order             # ... and kubectl apply it
 mise run kcl:install                 # helm upgrade --install with the typed values of examples/values-k3s.k
 mise run kcl:test                    # the tests
 mise run kcl:models                  # regenerate the models after `mise run crd`
 ```
+
+Run `mise run podman-build-examples` on the local amd64 k3s node with Podman,
+jq, the musl Rust target and the mise tools installed. It reads the exact image
+tags from both KCL templates, builds static workers and imports one archive
+with `sudo k3s ctr images import`. No registry is needed. This only loads the
+local node, so for a remote cluster publish to a reachable registry and update
+the templates. Run `mise run test-podman-examples` for a simulated import.
 
 `examples/` holds a template for the `order` and `pipeline` workflows and a values file for a local k3s install; copy
 one and change it. `invalid/` holds wrong inputs, each of which must be refused for the reason its first line gives:

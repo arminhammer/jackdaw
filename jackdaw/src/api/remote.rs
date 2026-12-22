@@ -41,6 +41,7 @@ pub const TASK_ENV: &str = "JACKDAW_TASK_ATTEMPT";
 /// Picks the [`RemoteMode`] when the program does not (`in-process`, `subprocess` or `kubernetes`).
 pub const REMOTE_ENV: &str = "JACKDAW_REMOTE";
 
+#[cfg(not(target_family = "wasm"))]
 const RESULT_PREFIX: &str = "JACKDAW-TASK-RESULT ";
 
 /// Where the branches of a fan-out run.
@@ -152,6 +153,7 @@ impl Reply {
     }
 
     /// The line the child prints.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn line(&self) -> Result<String, Error> {
         let json = serde_json::to_string(self)
             .map_err(|e| Error::invalid(format!("the task's reply could not be written: {e}")))?;

@@ -8,7 +8,7 @@ manifests.yaml_stream([
             workflow = "analytics/pipeline"
             version = "1"
             pool = {
-                image = "registry.example.com/pipeline-worker:1.0.0"
+                image = "localhost/pipeline-worker:1.0.0"
                 minReplicas = 0
                 maxReplicas = 4
                 runsPerReplica = 1
