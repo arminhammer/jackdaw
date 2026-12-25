@@ -32,7 +32,7 @@ tracing = "0.1"
 snafu = "0.9.2"
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 base64 = "0.23"
 futures = "0.3"
 sha2 = "0.11"
@@ -65,7 +65,7 @@ redb = { version = "5", optional = true }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # `rt-multi-thread` is for the listeners' `block_in_place`; it adds no crates. Their sockets come from axum, hyper-util and
 # tonic, which ask tokio for `net` themselves.
-tokio = { version = "1", features = ["process", "rt-multi-thread"] }
+tokio = { version = "1", features = ["process", "rt-multi-thread", "io-std"] }
 # terminal, cli
 indicatif = { version = "0.18", optional = true }
 console = { version = "0.16", optional = true }
@@ -87,7 +87,7 @@ bollard = { version = "0.21", optional = true }
 # http-listener
 axum = { version = "0.8", optional = true }
 # OpenAPI request validation in the engine's HTTP listener. Without default features: no remote `$ref`s, no C TLS.
-jsonschema = { version = "0.65", default-features = false, optional = true }
+jsonschema = { version = "0.66", default-features = false, optional = true }
 
 # grpc-listener
 tonic = { version = "0.14", optional = true }
@@ -178,6 +178,11 @@ tokio = { version = "1", features = ["full", "test-util"] }
 
 [[test]]
 name = "ctk_conformance"
+harness = false
+
+# Starts itself as the child process that runs a task, so it needs a `main` of its own.
+[[test]]
+name = "remote_tasks"
 harness = false
 
 [[test]]

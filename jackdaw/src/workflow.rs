@@ -44,6 +44,9 @@ pub enum WorkflowEvent {
         instance_id: String,
         /// The task's name.
         task_name: String,
+        /// What the task was called with, when the engine records it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<serde_json::Value>,
         /// When it happened.
         timestamp: DateTime<Utc>,
     },

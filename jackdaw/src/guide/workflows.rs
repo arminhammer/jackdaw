@@ -152,6 +152,28 @@
 //! [Limiting how many calls run at once](crate::guide::tasks#limiting-how-many-calls-run-at-once)). Avoid combinators that start
 //! work in completion order, such as `buffer_unordered` over `ctx` calls: the order of steps would depend on timing.
 //!
+//! ### Fan-outs that leave the worker
+//!
+//! The items of `ctx.for_each` are a fan-out, and in a worker that serves runs (`Engine::serve`) each one runs in a
+//! **child process** of the same program, not in the worker: an item that runs out of memory or crashes takes only its
+//! own process down, and the retry policy of the step runs it again. The worker keeps everything that decides the
+//! outcome (retries, timeouts, the cache, the limits and the journal); only the call of the task's own code moves. A
+//! program that calls `serve` needs nothing else. One that does not calls
+//! [`Engine::run_task_if_requested`](crate::api::Engine::run_task_if_requested) first.
+//!
+//! ```ignore
+//! ctx.for_each(&shards, ProcessShard).concurrency(8).await?;         // one process for each item, 8 at once
+//! ctx.for_each(&names, Normalize).local().await?;                    // too small for a process: stay in the worker
+//! ctx.call(Render, &frame).remote().await?;                          // a single call can be sent out as well
+//! ```
+//!
+//! An engine that does not serve (a test, a script, [`Engine::execute`](crate::api::Engine::execute)) keeps everything
+//! in its process. [`EngineBuilder::remote_mode`](crate::api::EngineBuilder::remote_mode) or `JACKDAW_REMOTE`
+//! (`in-process`, `subprocess` or `kubernetes`) chooses it explicitly; see [`RemoteMode`](crate::api::RemoteMode). In a
+//! cluster the operator sets `kubernetes` on a template's workers, and each item runs in a Pod of its own. A step with a
+//! `heartbeat_timeout` stays in the worker, where its heartbeats can be heard. `futures::join!` and `try_join!` are not
+//! fan-outs the engine can see, so their branches stay in the worker unless marked `.remote()`.
+//!
 //! ### Racing: `jackdaw::select!`
 //!
 //! A race is the one case that needs help, because *which branch wins* is a fact that must be recorded. Use

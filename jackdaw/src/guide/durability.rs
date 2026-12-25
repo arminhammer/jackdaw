@@ -327,6 +327,18 @@
 //! ([`retention`](crate::api::EngineBuilder::retention) and [`sweep`](crate::api::Engine::sweep)). To support the query
 //! in your own store, implement `offer`, `yield_lease` and `list_claimable`.
 //!
+//! # Parking idle instances
+//!
+//! A workflow that sleeps for a day, or waits for a signal, still holds its worker's memory and lease. With
+//! [`park_idle_after`](crate::api::EngineBuilder::park_idle_after) a worker lets go of the instances it claimed once they
+//! have had no step working for that long and wait only for a durable timer or a signal. A parked instance is on offer
+//! but is not claimable until its timer is due or a message for it arrives; then any worker resumes it from its journal,
+//! as after a crash. A worker with nothing to hold can then be stopped, which is what lets a pool of workers scale to
+//! zero. A task or a child workflow in flight keeps an instance from being parked, and so does a timer due within the
+//! idle time. A store supports parking when [`supports_parking`](crate::persistence::PersistenceProvider::supports_parking)
+//! says so (the in-memory, SQLite and PostgreSQL stores do, as a lease with no owner that runs out at the wake time).
+//! [`Control::demand`](crate::server::Control::demand) reports how many instances of a workflow are ready, held and parked.
+//!
 //! ---
 //!
 //! **Next:** [Catalogs](super::catalogs), importing versioned tasks and workflows with types.

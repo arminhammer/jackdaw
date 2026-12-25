@@ -1,0 +1,180 @@
+{{- if .Values.registry.enabled }}
+{{- $name := printf "%s-registry" (include "jackdaw.fullname" .) }}
+{{- $binaries := .Values.registry.binaries.persistence }}
+{{- $cache := .Values.registry.cache.persistence }}
+{{- if and $binaries.enabled $binaries.existingClaim }}
+{{- /* Nothing to create: the claim is yours. */}}
+{{- else if $binaries.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-binaries
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $binaries.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $binaries.size }}
+---
+{{- end }}
+{{- if $cache.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-cache
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $cache.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $cache.size }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+spec:
+  type: {{ .Values.registry.service.type }}
+  selector:
+    {{- include "jackdaw.selector" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+  ports:
+    - name: registry
+      port: {{ .Values.registry.service.port }}
+      targetPort: registry
+      {{- if and (eq .Values.registry.service.type "NodePort") .Values.registry.service.nodePort }}
+      nodePort: {{ .Values.registry.service.nodePort }}
+      {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+spec:
+  # One replica: the binaries live on one volume, and a volume of ReadWriteOnce cannot be attached to two nodes. A
+  # rolling update would start the new pod before the old one lets go of it.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "jackdaw.selector" . | nindent 6 }}
+      app.kubernetes.io/component: registry
+  template:
+    metadata:
+      {{- with .Values.registry.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "jackdaw.selector" . | nindent 8 }}
+        app.kubernetes.io/component: registry
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      # It only handles Ctrl-C, so SIGTERM stops nothing, and it holds nothing that needs a grace period: do not wait
+      # the default 30 seconds for the kill.
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        {{- toYaml .Values.registry.podSecurityContext | nindent 8 }}
+      containers:
+        - name: registry
+          image: "{{ .Values.registry.image.repository }}:{{ .Values.registry.image.tag }}"
+          imagePullPolicy: {{ .Values.registry.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.registry.securityContext | nindent 12 }}
+          env:
+            - name: DOCI_LISTEN
+              value: "0.0.0.0:5000"
+            - name: DOCI_BINARIES_DIR
+              value: /data/bin
+            - name: DOCI_CACHE_DIR
+              value: /data/cache
+            - name: DOCI_BASE__IMAGE
+              value: {{ .Values.registry.base.image | quote }}
+            {{- with .Values.registry.base.existingSecret }}
+            - name: DOCI_BASE__USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: username
+            - name: DOCI_BASE__PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: password
+            {{- end }}
+            - name: RUST_LOG
+              value: {{ .Values.logLevel | quote }}
+            {{- with .Values.registry.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: registry
+              containerPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+          livenessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+          {{- with .Values.registry.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: binaries
+              mountPath: /data/bin
+            - name: cache
+              mountPath: /data/cache
+            # The root file system is read-only, and temporary files go here.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: binaries
+          {{- if $binaries.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-binaries" $name) $binaries.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: cache
+          {{- if $cache.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $name }}-cache
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.registry.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.registry.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

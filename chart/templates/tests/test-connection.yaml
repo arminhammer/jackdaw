@@ -21,4 +21,10 @@ spec:
       command:
         - wget
         - -qO-
+        {{- if .Values.tls.enabled }}
+        # busybox cannot be given the CA: this checks that the server answers, not who it is.
+        - --no-check-certificate
+        - https://{{ include "jackdaw.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/v1/changes
+        {{- else }}
         - http://{{ include "jackdaw.fullname" . }}:{{ .Values.service.port }}/v1/changes
+        {{- end }}

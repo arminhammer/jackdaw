@@ -37,6 +37,8 @@ pub enum Event {
         instance_id: String,
         /// The task's name (a child workflow's name for `ctx.run`).
         task_name: String,
+        /// What it was called with, as JSON (`null` for a record made before inputs were kept).
+        input: serde_json::Value,
         /// `true` if this is recorded history being replayed, not new work.
         replayed: bool,
         /// When it happened.
@@ -285,11 +287,13 @@ impl Event {
             Self::TaskStarted {
                 instance_id,
                 task_name,
+                input,
                 replayed: false,
                 timestamp,
             } => WorkflowEvent::TaskStarted {
                 instance_id: instance_id.clone(),
                 task_name: task_name.clone(),
+                input: Some(input.clone()),
                 timestamp: *timestamp,
             },
             Self::TaskCompleted {
@@ -434,10 +438,12 @@ impl Event {
             WorkflowEvent::TaskStarted {
                 instance_id,
                 task_name,
+                input,
                 timestamp,
             } => Self::TaskStarted {
                 instance_id,
                 task_name,
+                input: input.unwrap_or(serde_json::Value::Null),
                 replayed: false,
                 timestamp,
             },

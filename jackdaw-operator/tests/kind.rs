@@ -352,7 +352,6 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
         "image.repository={}",
         SERVER_IMAGE.trim_end_matches(":kind-test")
     );
-    let worker = format!("workers[0].image={WORKER_IMAGE}");
     helm.run(&[
         "install",
         "jackdaw",
@@ -363,12 +362,6 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
         "image.tag=kind-test",
         "--set",
         "postgresql.enabled=true",
-        "--set",
-        "workers[0].name=orders",
-        "--set",
-        &worker,
-        "--set",
-        "workers[0].replicas=2",
         "--wait",
         "--timeout",
         "6m",
@@ -380,14 +373,48 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
         .await?;
     let server = Server { cluster, address };
 
-    println!("running a workflow");
-    let submit = json!({
-        "workflow": {"namespace": "shop", "name": "order", "version": "1"},
-        "id": "shop.one", "input": 21
+    // The pool starts with one worker, to learn the workflow's input schema, and then scales down to zero.
+    println!("creating a template");
+    cluster
+        .sh(&"kubectl apply -f - <<'EOF'
+apiVersion: jackdaw.dev/v1alpha1
+kind: WorkflowTemplate
+metadata: { name: order }
+spec:
+  workflow: shop/order
+  version: \"1\"
+  pool:
+    image: IMAGE
+    minReplicas: 0
+    maxReplicas: 2
+    runsPerReplica: 1
+    idleTimeoutSeconds: 15
+EOF"
+        .replace("IMAGE", WORKER_IMAGE))
+        .await?;
+    cluster
+        .until(
+            "the template to learn the input schema",
+            "test \"$(kubectl get workflowtemplate order -o jsonpath='{.status.schemaKnown}')\" = true",
+        )
+        .await?;
+    cluster
+        .until(
+            "the idle pool to scale to zero",
+            "test \"$(kubectl get deployment order-pool -o jsonpath='{.spec.replicas}')\" = 0",
+        )
+        .await?;
+
+    println!("running a workflow from a pool of zero workers");
+    let run = json!({
+        "apiVersion": "runs.jackdaw.dev/v1alpha1", "kind": "WorkflowRun",
+        "metadata": {"name": "one"},
+        "spec": {"templateRef": {"name": "order"}, "input": 21}
     });
     cluster
         .sh(&format!(
-            "curl -sSf http://{}/v1/runs -H 'content-type: application/json' -d '{submit}'",
+            "curl -sSf http://{}/apis/runs.jackdaw.dev/v1alpha1/namespaces/default/workflowruns \
+             -H 'content-type: application/json' -d '{run}'",
             server.address
         ))
         .await?;
@@ -395,27 +422,17 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
         .until(
             "the run to complete",
             &format!(
-                "curl -sSf http://{}/v1/runs/shop.one | grep -q '\"status\":\"completed\"'",
+                "curl -sSf http://{}/v1/runs/default.one | grep -q '\"status\":\"completed\"'",
                 server.address
             ),
         )
         .await?;
-    let history = server.json("/v1/runs/shop.one/history").await?;
+    let history = server.json("/v1/runs/default.one/history").await?;
     let end = history["items"]
         .as_array()
         .and_then(|items| items.last())
         .ok_or("the run has no history")?;
     assert_eq!(end["data"], 42, "{history}");
-    // Both worker replicas registered, each as itself.
-    cluster
-        .until(
-            "two workers",
-            &format!(
-                "test $(curl -sSf http://{}/v1/workers | grep -o engine_id | wc -l) = 2",
-                server.address
-            ),
-        )
-        .await?;
 
     println!("checking the UI and MCP");
     let page = server.get("/").await?;
@@ -445,25 +462,42 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
         "the password changed on upgrade"
     );
     assert_eq!(
-        server.json("/v1/runs/shop.one").await?["status"],
+        server.json("/v1/runs/default.one").await?["status"],
         "completed"
     );
 
     // A server or worker that ignored SIGTERM would take the whole grace period of 30 seconds.
     println!("stopping pods");
-    for component in ["server", "worker-orders"] {
-        let started = Instant::now();
-        cluster
-            .sh(&format!(
-                "kubectl delete $(kubectl get pods -l app.kubernetes.io/component={component} -o name | head -1)"
-            ))
-            .await?;
-        let took = started.elapsed();
-        assert!(
-            took < Duration::from_secs(20),
-            "a {component} pod took {took:?} to stop"
-        );
-    }
+    let started = Instant::now();
+    cluster
+        .sh(
+            "kubectl delete $(kubectl get pods -l app.kubernetes.io/component=server -o name | head -1)",
+        )
+        .await?;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(20),
+        "a server pod took {took:?} to stop"
+    );
+    // The run has ended and the pool is idle, so the controller scales it back to zero and the worker is stopped.
+    cluster
+        .until(
+            "the idle pool to scale to zero again",
+            "test \"$(kubectl get deployment order-pool -o jsonpath='{.spec.replicas}')\" = 0",
+        )
+        .await?;
+    let started = Instant::now();
+    cluster
+        .until(
+            "the worker pods to stop",
+            "test -z \"$(kubectl get pods -l jackdaw.dev/template=order -o name)\"",
+        )
+        .await?;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(20),
+        "the worker pods took {took:?} to stop"
+    );
 
     println!("installing a second release over a Secret");
     cluster
@@ -495,7 +529,7 @@ async fn use_the_chart(cluster: &Cluster, helm: &Helm) -> Result<()> {
     cluster
         .sh(
             "address=$(kubectl -n own get service second-jackdaw -o jsonpath='{.spec.clusterIP}')
-             curl -sSf http://$address:8080/v1/runs/shop.one | grep -q '\"status\":\"completed\"'",
+             curl -sSf http://$address:8080/v1/runs/default.one | grep -q '\"status\":\"completed\"'",
         )
         .await?;
     Ok(())

@@ -3,7 +3,7 @@
  * asking costs little and a page reloads only what it shows. A server whose store keeps no feed is simply looked at
  * again every few seconds.
  */
-import { api, ApiError, type Worker, type WorkflowEntry } from './api.ts';
+import { api, ApiError, type TemplateEntry, type Worker, type WorkflowEntry } from './api.ts';
 
 const FEED_EVERY = 1000;
 const WITHOUT_FEED_EVERY = 3000;
@@ -14,7 +14,9 @@ const FRESH_FOR = 2500;
 class Live {
 	/** Goes up when runs may have changed: pages load again when it does. */
 	version = $state(0);
+	/** What live workers register: the signals of a workflow, while a worker runs. */
 	workflows = $state<WorkflowEntry[]>([]);
+	templates = $state<TemplateEntry[]>([]);
 	workers = $state<Worker[]>([]);
 	/** When each recently changed run changed. */
 	changed = $state<Record<string, number>>({});
@@ -59,7 +61,11 @@ class Live {
 			try {
 				await follow();
 				if (Date.now() - catalogAt > CATALOG_EVERY) {
-					[this.workflows, this.workers] = await Promise.all([api.workflows(), api.workers()]);
+					[this.workflows, this.templates, this.workers] = await Promise.all([
+						api.workflows(),
+						api.templates(),
+						api.workers()
+					]);
 					catalogAt = Date.now();
 				}
 				this.error = null;

@@ -1,0 +1,21 @@
+# expect: metadata.namespace
+import manifests
+import schema
+
+manifests.yaml_stream([
+    schema.WorkflowTemplate {
+        metadata = {name = "order"}
+        spec = {
+            workflow = "shop/order"
+            version = "1"
+            pool = {
+                image = "localhost/order-worker:1.0.0"
+                minReplicas = 0
+                maxReplicas = 10
+                runsPerReplica = 20
+                idleTimeoutSeconds = 300
+                startupLeadSeconds = 30
+            }
+        }
+    }
+])

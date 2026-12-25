@@ -3,17 +3,32 @@ jackdaw {{ .Chart.AppVersion }} is installed.
 Open the web UI:
 
   kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "jackdaw.fullname" . }} 8080:{{ .Values.service.port }}
-  http://127.0.0.1:8080/
+  {{ if .Values.tls.enabled }}https{{ else }}http{{ end }}://127.0.0.1:8080/
+{{- if .Values.apiService.enabled }}
+
+The WorkflowRun API is registered with the cluster:
+
+  kubectl get workflowruns -A
+{{- end }}
 {{- if ne .Values.service.type "ClusterIP" }}
 
-WARNING: the Service is of type {{ .Values.service.type }}. The server has NO AUTHENTICATION and no TLS: anyone who can
+WARNING: the Service is of type {{ .Values.service.type }}. The server has NO AUTHENTICATION: anyone who can
 reach it can start, signal, cancel and delete runs.
+{{- end }}
+{{- if .Values.registry.enabled }}
+
+The binary registry is {{ include "jackdaw.fullname" . }}-registry:{{ .Values.registry.service.port }}. Copy a static binary into its folder:
+
+  kubectl -n {{ .Release.Namespace }} cp ./my-tool $(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=registry -o name | cut -d/ -f2):/data/bin/my-tool
+
+and after a few seconds `<registry>/my-tool:latest` can be pulled. It has NO AUTHENTICATION and no TLS.
 {{- end }}
 {{- if .Values.postgresql.enabled }}
 
 The bundled Postgres is for trying the chart out. It is not backed up.
 {{- end }}
-{{- if not .Values.workers }}
 
-No workers are configured, so runs will wait as Pending. Add them under `workers` in the values.
-{{- end }}
+Workers are made for you from a WorkflowTemplate: it names a worker image and how big its pool may grow, and the pool is
+scaled from zero by the runs waiting for it.
+
+  kubectl -n {{ .Release.Namespace }} get workflowtemplates

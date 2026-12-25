@@ -18,6 +18,12 @@ impl Work {
         self.0.hit();
         Ok(n)
     }
+
+    #[task(name = "serve.slow")]
+    pub async fn slow(self: Arc<Self>, n: u32) -> Result<u32, TaskError> {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(n)
+    }
 }
 
 #[workflow(namespace = "serve", name = "echo", version = "1")]
@@ -28,6 +34,31 @@ impl Echo {
     #[run]
     async fn run(ctx: &mut WorkflowContext<Self>, n: u32) -> WorkflowResult<u32> {
         Ok(ctx.call(Work::echo, n).await?)
+    }
+}
+
+/// Sleeps on a durable timer.
+#[workflow(namespace = "serve", name = "napper", version = "1")]
+struct Napper;
+
+#[workflow_methods]
+impl Napper {
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>, _: ()) -> WorkflowResult<String> {
+        ctx.sleep(Duration::from_millis(1500)).await?;
+        Ok("awake".to_string())
+    }
+}
+
+/// Runs one task that takes a while.
+#[workflow(namespace = "serve", name = "slow", version = "1")]
+struct Slow;
+
+#[workflow_methods]
+impl Slow {
+    #[run]
+    async fn run(ctx: &mut WorkflowContext<Self>, n: u32) -> WorkflowResult<u32> {
+        Ok(ctx.call(Work::slow, n).await?)
     }
 }
 
@@ -72,6 +103,8 @@ fn engine(store: &Arc<dyn PersistenceProvider>, id: &str, runs: bool, counter: &
             .tasks(Work(counter.clone()))
             .workflow::<Echo>()
             .workflow::<Waiter>()
+            .workflow::<Napper>()
+            .workflow::<Slow>()
     } else {
         builder
     };
@@ -242,6 +275,174 @@ async fn serve_needs_a_lease() -> TestResult {
     Ok(())
 }
 
+/// A worker that parks an instance after it has done nothing for a tenth of a second.
+fn parking_worker(store: &Arc<dyn PersistenceProvider>, id: &str) -> Engine {
+    Engine::builder()
+        .persistence(Arc::clone(store))
+        .engine_id(id)
+        .lease(Duration::from_secs(60))
+        .poll_interval(POLL)
+        .park_idle_after(Duration::from_millis(100))
+        .tasks(Work(Counter::default()))
+        .workflow::<Echo>()
+        .workflow::<Waiter>()
+        .workflow::<Napper>()
+        .workflow::<Slow>()
+        .build()
+        .unwrap()
+}
+
+async fn needs_of(
+    store: &Arc<dyn PersistenceProvider>,
+    workflow: WorkflowId,
+) -> Option<jackdaw::persistence::ClaimSummary> {
+    store
+        .claim_summary(&[workflow.key()], chrono::Utc::now())
+        .await
+        .unwrap()
+        .and_then(|found| found.into_iter().next())
+}
+
+async fn is_parked(store: &Arc<dyn PersistenceProvider>, workflow: WorkflowId) -> bool {
+    needs_of(store, workflow)
+        .await
+        .is_some_and(|needs| needs.parked == 1 && needs.held == 0)
+}
+
+#[tokio::test]
+async fn an_instance_waiting_for_a_signal_is_parked_and_the_signal_wakes_it() -> TestResult {
+    let store = store();
+    let control = engine(&store, "control", false, &Counter::default());
+    let worker = parking_worker(&store, "worker-1");
+    serve(&worker);
+    control
+        .submit(&WorkflowId::of::<Waiter>(), Some("wait-1"), ())
+        .await?;
+
+    until("the instance is parked", || {
+        is_parked(&store, WorkflowId::of::<Waiter>())
+    })
+    .await;
+    let needs = needs_of(&store, WorkflowId::of::<Waiter>()).await.unwrap();
+    assert_eq!(needs.next_wake, None, "a signal has no time");
+    assert_eq!(control.status("wait-1").await?, Status::Running);
+
+    control
+        .signal_instance("wait-1", "finish", serde_json::json!(null))
+        .await?;
+    until("the signal wakes it and it completes", || {
+        status_is(&control, "wait-1", Status::Completed)
+    })
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_instance_waiting_for_a_timer_is_parked_until_the_timer_is_due() -> TestResult {
+    let store = store();
+    let control = engine(&store, "control", false, &Counter::default());
+    let worker = parking_worker(&store, "worker-1");
+    serve(&worker);
+    let started = chrono::Utc::now();
+    control
+        .submit(&WorkflowId::of::<Napper>(), Some("nap-1"), ())
+        .await?;
+
+    until("the instance is parked", || {
+        is_parked(&store, WorkflowId::of::<Napper>())
+    })
+    .await;
+    let wake = needs_of(&store, WorkflowId::of::<Napper>())
+        .await
+        .unwrap()
+        .next_wake
+        .unwrap();
+    assert!(wake > started, "the wake time is the timer's");
+    assert_eq!(control.status("nap-1").await?, Status::Running);
+
+    until("the timer wakes it and it completes", || {
+        status_is(&control, "nap-1", Status::Completed)
+    })
+    .await;
+    assert!(
+        chrono::Utc::now() >= wake,
+        "it did not finish before the timer was due"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parked_instance_is_woken_by_a_worker_that_starts_later() -> TestResult {
+    let store = store();
+    let control = engine(&store, "control", false, &Counter::default());
+    let first = parking_worker(&store, "worker-1");
+    serve(&first);
+    control
+        .submit(&WorkflowId::of::<Waiter>(), Some("wait-1"), ())
+        .await?;
+    until("the instance is parked", || {
+        is_parked(&store, WorkflowId::of::<Waiter>())
+    })
+    .await;
+
+    // The only worker goes away. Nothing holds the instance, and the signal waits in the store.
+    first.shutdown(Duration::from_millis(100)).await;
+    control
+        .signal_instance("wait-1", "finish", serde_json::json!(null))
+        .await?;
+    assert_eq!(control.status("wait-1").await?, Status::Running);
+
+    let second = parking_worker(&store, "worker-2");
+    serve(&second);
+    until("the new worker finishes it", || {
+        status_is(&control, "wait-1", Status::Completed)
+    })
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_instance_with_a_task_in_flight_is_not_parked() -> TestResult {
+    let store = store();
+    let control = engine(&store, "control", false, &Counter::default());
+    let worker = parking_worker(&store, "worker-1");
+    serve(&worker);
+    control
+        .submit(&WorkflowId::of::<Slow>(), Some("slow-1"), 5_u32)
+        .await?;
+
+    // The task takes six times as long as the idle time: the instance is never parked while it runs.
+    for _ in 0..25 {
+        assert!(
+            !is_parked(&store, WorkflowId::of::<Slow>()).await,
+            "parked with a task in flight"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    until("it completes", || {
+        status_is(&control, "slow-1", Status::Completed)
+    })
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worker_that_was_not_asked_to_park_holds_its_waiting_instances() -> TestResult {
+    let store = store();
+    let counter = Counter::default();
+    let control = engine(&store, "control", false, &counter);
+    let worker = engine(&store, "worker-1", true, &counter);
+    serve(&worker);
+    control
+        .submit(&WorkflowId::of::<Waiter>(), Some("wait-1"), ())
+        .await?;
+
+    tokio::time::sleep(POLL * 20).await;
+    let needs = needs_of(&store, WorkflowId::of::<Waiter>()).await.unwrap();
+    assert_eq!((needs.parked, needs.held), (0, 1));
+    Ok(())
+}
+
 /// The claim query on one store: offered instances with a free or expired lease, for the asked workflows only.
 async fn claim_query_contract(store: &dyn PersistenceProvider) -> TestResult {
     use chrono::{Duration as Span, Utc};
@@ -306,6 +507,171 @@ async fn the_sqlite_store_answers_the_claim_query() -> TestResult {
     );
     let store = jackdaw::providers::persistence::SqlitePersistence::new(&url).await?;
     claim_query_contract(&store).await
+}
+
+/// Parking on one store: a parked instance is not claimable until its wake time, a message wakes it at once, and the
+/// summary of the offers counts what each needs.
+async fn parking_contract(store: &dyn PersistenceProvider) -> TestResult {
+    use chrono::{Duration as Span, Utc};
+    let now = Utc::now();
+    let later = now + Span::seconds(60);
+    let wake = now + Span::seconds(30);
+    let wanted = vec!["a/b/1".to_string()];
+    assert!(store.supports_parking());
+
+    store.offer("ready", "a/b/1").await?;
+    store.offer("held", "a/b/1").await?;
+    store.acquire_lease("held", "w1", now, later).await?;
+    store.offer("timer", "a/b/1").await?;
+    store.acquire_lease("timer", "w1", now, later).await?;
+    store.park("timer", "w1", Some(wake)).await?;
+    store.offer("signal", "a/b/1").await?;
+    store.acquire_lease("signal", "w1", now, later).await?;
+    store.park("signal", "w1", None).await?;
+    store.offer("elsewhere", "a/c/1").await?;
+
+    // Only the ready one can be claimed now; the timer's instance can once it is due; the signal's never by time.
+    let claimable = |at| store.list_claimable(at, &wanted, 10);
+    assert_eq!(claimable(now).await?, Some(vec!["ready".to_string()]));
+    assert_eq!(
+        claimable(wake).await?,
+        Some(vec!["ready".to_string(), "timer".to_string()])
+    );
+    // Years on, the parked-for-a-message one is still asleep; the others (a held lease runs out) can be claimed.
+    let mut years_on = claimable(later + Span::days(3650)).await?.unwrap();
+    years_on.sort();
+    assert_eq!(years_on, ["held", "ready", "timer"]);
+
+    // Nobody else can take a parked instance's lease before then.
+    let taken = store.acquire_lease("timer", "w2", now, later).await?;
+    assert_ne!(taken.owner, "w2");
+
+    let summary = store.claim_summary(&wanted, now).await?.unwrap();
+    assert_eq!(summary.len(), 1);
+    let tally = &summary[0];
+    assert_eq!(tally.workflow, "a/b/1");
+    assert_eq!((tally.ready, tally.held, tally.parked), (1, 1, 2));
+    assert_eq!(
+        tally.next_wake.map(|at| at.timestamp()),
+        Some(wake.timestamp())
+    );
+
+    // A message wakes the parked instance now. A held instance's lease is not touched.
+    store
+        .post_message("signal", serde_json::json!({"hello": 1}))
+        .await?;
+    store.post_message("held", serde_json::json!({})).await?;
+    assert_eq!(
+        claimable(now).await?,
+        Some(vec!["ready".to_string(), "signal".to_string()])
+    );
+    let summary = store.claim_summary(&wanted, now).await?.unwrap();
+    assert_eq!(
+        (summary[0].ready, summary[0].held, summary[0].parked),
+        (2, 1, 1)
+    );
+    // (The message for "held" is still in the store, waiting for the owner.)
+    assert_eq!(store.claim_summary(&[], now).await?, Some(vec![]));
+
+    // A message that arrived while the owner still held the lease is not stranded by the park that follows.
+    store.offer("late", "a/b/1").await?;
+    store.acquire_lease("late", "w1", now, later).await?;
+    store.post_message("late", serde_json::json!({})).await?;
+    store.park("late", "w1", Some(wake)).await?;
+    assert!(claimable(now).await?.unwrap().contains(&"late".to_string()));
+
+    // Parking is the owner's to do.
+    store.acquire_lease("held", "w1", now, later).await?;
+    store.park("held", "w2", Some(wake)).await?;
+    let summary = store.claim_summary(&wanted, now).await?.unwrap();
+    assert_eq!(summary[0].held, 1);
+    Ok(())
+}
+
+/// Task attempts on one store: an attempt is recorded once, the first answer wins, and a removed attempt cannot be
+/// answered.
+async fn task_attempt_contract(store: &dyn PersistenceProvider) -> TestResult {
+    use jackdaw::persistence::TaskAttempt;
+    assert!(store.supports_task_attempts());
+    let attempt = |id: &str, seconds: i64| TaskAttempt {
+        id: id.to_string(),
+        task: "process_shard".to_string(),
+        workflow: "analytics/pipeline".to_string(),
+        version: "1".to_string(),
+        instance_id: "run-1".to_string(),
+        attempt: 2,
+        idempotency_key: "run-1/7".to_string(),
+        input: serde_json::json!({"first": 10, "count": 5}),
+        reply: None,
+        created_at: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(seconds),
+    };
+
+    assert_eq!(store.get_task_attempt("a").await?, None);
+    store.enqueue_task_attempt(&attempt("b", 20)).await?;
+    store.enqueue_task_attempt(&attempt("a", 10)).await?;
+    // Recording it again changes nothing, even with other contents.
+    let mut again = attempt("a", 99);
+    again.input = serde_json::json!("other");
+    store.enqueue_task_attempt(&again).await?;
+
+    let stored = store.get_task_attempt("a").await?.expect("recorded");
+    assert_eq!(stored, attempt("a", 10));
+    let ids: Vec<String> = store
+        .list_task_attempts()
+        .await?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(ids, ["a", "b"], "oldest first");
+
+    let first = serde_json::json!({"ok": {"value": 1}});
+    let second = serde_json::json!({"ok": {"value": 2}});
+    assert!(store.finish_task_attempt("a", &first).await?);
+    assert!(
+        !store.finish_task_attempt("a", &second).await?,
+        "the first answer wins"
+    );
+    assert_eq!(
+        store.get_task_attempt("a").await?.expect("kept").reply,
+        Some(first)
+    );
+
+    store.remove_task_attempt("a").await?;
+    store.remove_task_attempt("a").await?;
+    assert_eq!(store.get_task_attempt("a").await?, None);
+    assert!(
+        !store.finish_task_attempt("a", &second).await?,
+        "a removed attempt is not answered"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_in_memory_store_keeps_task_attempts() -> TestResult {
+    task_attempt_contract(&InMemoryPersistence::new()).await
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_sqlite_store_keeps_task_attempts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("a.db").display());
+    let store = jackdaw::providers::persistence::SqlitePersistence::new(&url).await?;
+    task_attempt_contract(&store).await
+}
+
+#[tokio::test]
+async fn the_in_memory_store_parks_instances() -> TestResult {
+    parking_contract(&InMemoryPersistence::new()).await
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_sqlite_store_parks_instances() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("park.db").display());
+    let store = jackdaw::providers::persistence::SqlitePersistence::new(&url).await?;
+    parking_contract(&store).await
 }
 
 fn indexed() -> IndexedRun {
@@ -747,6 +1113,30 @@ async fn the_postgres_store_answers_the_claim_query() -> TestResult {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn the_postgres_store_keeps_task_attempts() -> TestResult {
+    match postgres().await {
+        Some(store) => {
+            // The table is shared by every test of the database: clear what an earlier run left.
+            for attempt in store.list_task_attempts().await? {
+                store.remove_task_attempt(&attempt.id).await?;
+            }
+            task_attempt_contract(&store).await
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn the_postgres_store_parks_instances() -> TestResult {
+    match postgres().await {
+        Some(store) => parking_contract(&store).await,
+        None => Ok(()),
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn the_postgres_store_keeps_a_change_feed() -> TestResult {
     match postgres().await {
         Some(store) => change_feed_contract(&store).await,
@@ -922,5 +1312,29 @@ async fn a_run_keeps_the_labels_and_input_it_was_submitted_with() -> TestResult 
     let listed = worker.list(&ListFilter::new()).await?;
     assert_eq!(listed[0].metadata, metadata);
     assert_eq!(listed[0].input, Some(serde_json::json!(1)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_history_of_a_run_says_what_each_task_was_called_with() -> TestResult {
+    let store = store();
+    let control = engine(&store, "control", false, &Counter::default());
+    let worker = engine(&store, "worker", true, &Counter::default());
+    serve(&worker);
+    control
+        .submit(&WorkflowId::of::<Echo>(), Some("input-1"), 41)
+        .await?;
+    until("the run completes", || {
+        status_is(&control, "input-1", Status::Completed)
+    })
+    .await;
+
+    let history = jackdaw::server::Control::history(&control, "input-1").await?;
+    let started = history
+        .iter()
+        .find(|event| event.kind == "TaskStarted")
+        .expect("the task started");
+    assert_eq!(started.task.as_deref(), Some("serve.echo"));
+    assert_eq!(started.data, Some(serde_json::json!(41)));
     Ok(())
 }

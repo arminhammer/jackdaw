@@ -3,3 +3,5 @@
 *.bak
 *.tmp
 .DS_Store
+# Typed manifests and values for authoring (see kcl/); not part of the chart
+kcl/

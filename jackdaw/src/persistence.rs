@@ -59,6 +59,79 @@ pub struct Lease {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// One attempt of a task that runs outside the worker (see `RemoteMode::Kubernetes`): the worker writes it, a runner
+/// (a Pod) reads the input, runs the task and writes `reply`, and the worker reads that.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TaskAttempt {
+    /// Names the attempt, and the resource that runs it. Unique for an instance, step and attempt.
+    pub id: String,
+    /// The task, by its registered name.
+    pub task: String,
+    /// The workflow that called it, as `namespace/name`.
+    pub workflow: String,
+    /// The version of that workflow.
+    pub version: String,
+    /// The instance (the run).
+    pub instance_id: String,
+    /// The attempt number, from 1.
+    pub attempt: u32,
+    /// The same on every attempt and replay of the step, for a task that must refuse a duplicate.
+    pub idempotency_key: String,
+    /// What the task is called with.
+    pub input: serde_json::Value,
+    /// What the runner answered: `None` until it did.
+    pub reply: Option<serde_json::Value>,
+    /// When the worker recorded the attempt.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The instances on offer for one workflow, by what they need (see [`PersistenceProvider::claim_summary`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClaimSummary {
+    /// The workflow's key.
+    pub workflow: String,
+    /// Instances nobody holds that an engine can claim now: not yet claimed, yielded, or whose lease ran out.
+    pub ready: u64,
+    /// Instances an engine holds a lease on.
+    pub held: u64,
+    /// Instances parked until a timer or a message (see [`PersistenceProvider::park`]).
+    pub parked: u64,
+    /// When the first parked instance with a timer is due, if any. Instances parked for a message alone have none.
+    pub next_wake: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The wake time of an instance parked until a message arrives: a lease that, for any practical purpose, never runs out.
+pub const PARKED_FOREVER_MILLIS: i64 = 253_402_300_799_000;
+
+impl ClaimSummary {
+    /// The summary of one workflow from the counts a store's grouped query gives, and the earliest wake time in
+    /// milliseconds since the epoch.
+    #[must_use]
+    pub fn from_counts(
+        workflow: String,
+        ready: i64,
+        held: i64,
+        parked: i64,
+        next_wake_millis: Option<i64>,
+    ) -> Self {
+        let count = |n: i64| u64::try_from(n).unwrap_or(0);
+        Self {
+            workflow,
+            ready: count(ready),
+            held: count(held),
+            parked: count(parked),
+            next_wake: next_wake_millis.and_then(chrono::DateTime::from_timestamp_millis),
+        }
+    }
+}
+
+/// [`PARKED_FOREVER_MILLIS`] as a time.
+#[must_use]
+pub fn parked_forever() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp_millis(PARKED_FOREVER_MILLIS)
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+}
+
 fn leases_unsupported() -> Error {
     Error::Persistence {
         message: "this store does not support leases".to_string(),
@@ -332,6 +405,78 @@ pub trait PersistenceProvider: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// Whether the task attempt methods work ([`enqueue_task_attempt`](Self::enqueue_task_attempt) and the rest).
+    /// Running tasks in Kubernetes needs a store that says so.
+    fn supports_task_attempts(&self) -> bool {
+        false
+    }
+
+    /// Records an attempt for a runner to pick up. Idempotent: an attempt that exists (by `id`) is left as it is.
+    async fn enqueue_task_attempt(&self, attempt: &TaskAttempt) -> Result<()> {
+        let _ = attempt;
+        Err(Error::Persistence {
+            message: "this store does not keep task attempts".to_string(),
+        })
+    }
+
+    /// The attempt `id`, if it exists.
+    async fn get_task_attempt(&self, id: &str) -> Result<Option<TaskAttempt>> {
+        let _ = id;
+        Ok(None)
+    }
+
+    /// Records what the runner answered. **The first answer for an attempt wins**: returns whether this one did.
+    /// Does nothing, and returns `false`, for an attempt that does not exist (it was removed).
+    async fn finish_task_attempt(&self, id: &str, reply: &serde_json::Value) -> Result<bool> {
+        let _ = (id, reply);
+        Ok(false)
+    }
+
+    /// Every attempt that exists, oldest first.
+    async fn list_task_attempts(&self) -> Result<Vec<TaskAttempt>> {
+        Ok(Vec::new())
+    }
+
+    /// Forgets the attempt `id`. Idempotent. Whoever waits for it stops, and whatever runs it is no longer wanted.
+    async fn remove_task_attempt(&self, id: &str) -> Result<()> {
+        let _ = id;
+        Ok(())
+    }
+
+    /// Whether [`park`](Self::park) and [`claim_summary`](Self::claim_summary) work. An engine only parks instances on a
+    /// store that says so.
+    fn supports_parking(&self) -> bool {
+        false
+    }
+
+    /// Gives up `owner`'s lease on `instance_id` and keeps the instance on offer, **not claimable until `wake_at`**
+    /// (`None`: until a message for it arrives, see [`post_message`](Self::post_message)). Used for an instance that
+    /// waits for a timer or a signal, so that no engine has to hold it meanwhile. Does nothing if another owner holds
+    /// the lease.
+    ///
+    /// A store that supports this keeps a parked instance as a lease with no owner that runs out at `wake_at`; use
+    /// [`PARKED_FOREVER_MILLIS`] for `None`.
+    async fn park(
+        &self,
+        instance_id: &str,
+        owner: &str,
+        wake_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        let _ = wake_at;
+        self.yield_lease(instance_id, owner).await
+    }
+
+    /// What the offered instances of `workflows` (workflow keys) need at `now`, one entry for each workflow that has
+    /// any. `Ok(None)` when this store cannot answer.
+    async fn claim_summary(
+        &self,
+        workflows: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<Vec<ClaimSummary>>> {
+        let _ = (workflows, now);
+        Ok(None)
+    }
+
     /// Gives up `owner`'s lease on `instance_id` but keeps the instance on offer: it is claimable at once. Used when
     /// an engine stops (or declines an instance) while the instance has not ended. Does nothing if another owner
     /// holds it. By default this is [`release_lease`](Self::release_lease).
@@ -389,7 +534,8 @@ pub trait PersistenceProvider: Send + Sync + std::fmt::Debug {
         Ok(None)
     }
 
-    /// Leaves a message (a signal, an update) for an instance that another engine runs.
+    /// Leaves a message (a signal, an update) for an instance that another engine runs. A store that supports
+    /// [parking](Self::park) also makes a parked instance claimable at once.
     async fn post_message(&self, instance_id: &str, message: serde_json::Value) -> Result<()> {
         let _ = (instance_id, message);
         Err(leases_unsupported())

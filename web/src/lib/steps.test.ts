@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RunEvent } from './api.ts';
-import { timeline, type Step } from './steps.ts';
+import { only, timeline, type Step } from './steps.ts';
 
 const event = (kind: string, rest: Partial<RunEvent> = {}): RunEvent => ({ kind, at: null, ...rest });
 const steps = (events: RunEvent[], ended = false) =>
@@ -16,6 +16,14 @@ describe('timeline', () => {
 		]);
 		expect(rest).toEqual([]);
 		expect(charge).toMatchObject({ state: 'done', retries: 2, result: 7 });
+	});
+
+	it('keeps what the task was called with', () => {
+		const [charge] = steps([
+			event('TaskStarted', { task: 'charge', data: { amount: 5 } }),
+			event('TaskCompleted', { task: 'charge', data: 7 })
+		]);
+		expect(charge).toMatchObject({ input: { amount: 5 }, result: 7 });
 	});
 
 	it('matches the ends of parallel calls of one task in order', () => {
@@ -40,5 +48,24 @@ describe('timeline', () => {
 	it('says that a step still open when the run ended did not finish', () => {
 		const [step] = steps([event('TaskStarted', { task: 'wait' }), event('WorkflowCancelled')], true);
 		expect(step.state).toBe('unfinished');
+	});
+});
+
+describe('only', () => {
+	const entries = timeline([
+		event('WorkflowStarted'),
+		event('TaskStarted', { task: 'a' }),
+		event('TaskCompleted', { task: 'a' }),
+		event('TaskStarted', { task: 'b' }),
+		event('TaskCompleted', { task: 'b' }),
+		event('TaskStarted', { task: 'c' })
+	], false);
+
+	it('keeps the steps at those places, and leaves out the events about the run', () => {
+		expect(only(entries, [0, 2]).map((entry) => (entry.type === 'step' ? entry.task : '·'))).toEqual(['a', 'c']);
+	});
+
+	it('keeps everything when nothing is chosen', () => {
+		expect(only(entries, null)).toBe(entries);
 	});
 });

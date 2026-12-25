@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { expect, header, lane, openRun, order, search, submit, test, tile, untilStatus } from './support.ts';
 
 test('the board follows a run that waits for a signal sent from its page', async ({
@@ -20,11 +21,28 @@ test('the board follows a run that waits for a signal sent from its page', async
 	await detail.getByRole('button', { name: 'Send signal' }).click();
 	const dialog = detail.getByRole('dialog', { name: 'Send a signal' });
 	await expect(dialog.getByLabel('Signal')).toHaveValue('approve');
-	await dialog.getByLabel('Argument (JSON)').fill('"armin"');
+	await dialog.getByLabel('Argument', { exact: true }).fill('armin');
 	await dialog.getByRole('button', { name: 'Send', exact: true }).click();
 
 	await expect(header(detail)).toContainText('Finished with a result.');
 	await expect(detail.getByRole('heading', { name: 'Output' })).toBeVisible();
+	// With graphfu built in (`mise run graphfu`) the run's steps are also drawn as a graph.
+	if (existsSync('src/lib/graphfu/graphfu_bg.wasm')) {
+		const graph = detail.getByTestId('run-graph');
+		await expect(graph.locator('svg')).toContainText('charge_card');
+		// Choosing a step in the graph narrows the timeline to it; choosing it again brings the rest back.
+		const names = detail.getByRole('region', { name: 'What happened' }).locator('li strong');
+		const total = await names.count();
+		await graph.getByRole('button', { name: 'Show only shop.charge_card' }).click();
+		await expect(names).toHaveText(['shop.charge_card']);
+		// One step in view shows what it was called with, what it returned, and where it ran.
+		const step = detail.getByRole('region', { name: 'What happened' });
+		await expect(step.locator('details.input pre')).toContainText('visa');
+		await expect(step.locator('details.result')).toBeVisible();
+		await expect(step.locator('details.context')).toContainText('Attempts');
+		await graph.getByRole('button', { name: 'Show only shop.charge_card' }).click();
+		await expect(names).toHaveCount(total);
+	}
 	await expect(lane(page, 'Completed').getByRole('link', { name: id })).toBeVisible();
 	await expect(lane(page, 'Running').getByRole('link', { name: id })).toHaveCount(0);
 });
@@ -40,6 +58,8 @@ test('a signal argument of the wrong type is refused in the dialog', async ({
 	await openRun(page, id);
 	await page.getByRole('button', { name: 'Send signal' }).click();
 	const dialog = page.getByRole('dialog');
+	// The form offers a text field for a string; JSON lets a number be tried.
+	await dialog.getByRole('button', { name: 'JSON' }).click();
 	await dialog.getByLabel('Argument (JSON)').fill('7');
 	await dialog.getByRole('button', { name: 'Send', exact: true }).click();
 	await expect(dialog.getByRole('alert')).toContainText('not valid');

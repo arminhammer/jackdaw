@@ -92,7 +92,9 @@ impl WorkflowId {
         }
     }
 
-    pub(crate) fn key(&self) -> String {
+    /// The workflow's key in the stores: `namespace/name/version`.
+    #[must_use]
+    pub fn key(&self) -> String {
         format!("{}/{}/{}", self.namespace, self.name, self.version)
     }
 }

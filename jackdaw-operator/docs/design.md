@@ -17,8 +17,8 @@ Status: draft, 2026-12-09. See [Implementation status](#implementation-status) f
   in `jackdaw` is separate and unchanged.)
 - A second storage backend. Postgres is the store.
 - Container-level checkpointing (CRIU). See [Checkpointing](#checkpointing).
-- Cloud-specific adapters (AWS, GCP, Cloudflare), a UI, backlog autoscaling, drain-aware rollouts. These are possible
-  later and are not part of this design.
+- Cloud-specific adapters (AWS, GCP, Cloudflare), a UI, drain-aware rollouts. These are possible later and are not part
+  of this design. (A simple queue-depth scaler for worker pools **is** in scope: see [Worker pools](#worker-pools).)
 
 ## Decided
 
@@ -27,7 +27,7 @@ Status: draft, 2026-12-09. See [Implementation status](#implementation-status) f
 | 1 | The store is **Postgres**. |
 | 2 | `WorkflowRun` is served as a **Kubernetes aggregated API** backed by Postgres, not by etcd. |
 | 3 | `WorkflowTemplate` and `CronWorkflow` are **real CRDs** (few, human-written). |
-| 4 | Task execution is a **`WorkTask` CR** that a reconciler turns into a **Pod** (not a Job) from the same image. |
+| 4 | The branches of a fan-out run in a **`WorkTask` CR** that the operator turns into a **Pod** (not a Job) from the same image. The worker records the attempt in the store and the operator makes the CR, so workers need no Kubernetes permission. |
 | 5 | The `WorkTask` reconciler is a candidate for **Anvil** verification, built in its own workspace. |
 | 6 | All Kubernetes work lives in the **`jackdaw-operator`** crate. |
 | 7 | Long tasks checkpoint at the **application level**. CRIU is out. |
@@ -35,6 +35,9 @@ Status: draft, 2026-12-09. See [Implementation status](#implementation-status) f
 | 9 | A run's **configuration** (the workflow's input) can live in the `WorkflowTemplate`, and is merged with the same figment-based layering jackdaw already uses (`jackdaw::config::Layers`). |
 | 10 | **`JsonSchema` is required, unconditionally**, on every workflow's input and on every signal and update argument type (queries take none). The API validates against these schemas. There is no feature gate and no second registration method. |
 | 11 | Template config can be read from a **ConfigMap by reference** (`configFrom`), **in the template's own namespace only**. Arrays in a later layer **replace** earlier ones. |
+| 12 | Decided 2026-12-19. A `WorkflowTemplate` owns a **pool of workers** for its workflow. The control plane creates the pool as a Deployment and scales it **between zero and N from the demand of runs**. A run is still a row in Postgres that a worker claims; it does not get its own pod. See [Worker pools](#worker-pools). |
+| 13 | Decided 2026-12-19. **Scale to zero is done by the pool controller, not by KEDA or an HPA.** Only the controller knows which pods hold a lease, so only it can promise never to stop a pod mid-run. See [Scaling to zero](#scaling-to-zero). |
+| 14 | Decided 2026-12-20. **Where a fan-out runs is decided by the context, not by the workflow**: a Pod in a cluster, a child process elsewhere, the worker itself for an engine that does not serve. Fan-outs (`for_each`) leave the worker by default; `.local()` and `.remote()` override it. There is no trait to implement. |
 
 ## Architecture
 
@@ -57,6 +60,9 @@ Status: draft, 2026-12-09. See [Implementation status](#implementation-status) f
                                   WorkTask reconciler ─┘  (own Deployment, single replica,
                                   creates one Pod per WorkTask        verified with Anvil)
 ```
+
+In the diagram, "workers" are the pool of a template (decision 12): a Deployment that the control plane creates and
+scales. Nothing deploys a worker by hand: there is no other way to get one, and a `WorkflowRun` always names a template.
 
 **Proposed:** the control plane Deployment runs the `jackdaw-operator` binary, which embeds the `jackdaw` server as a
 library. A plain `jackdaw server` (in `jackdaw-cli`) serves the same API without any Kubernetes façade.
@@ -81,8 +87,9 @@ apiVersion: jackdaw.dev/v1alpha1
 kind: WorkflowTemplate
 metadata: { name: process-order, namespace: shop }
 spec:
-  workflow: shop/process_order        # registered by a worker
-  version: "1.x"                      # or an exact pin
+  workflow: shop/process_order        # what the pool's workers register
+  version: "1"                        # an exact version: runs of this template use it, and there is no discovery
+  pool: { image: registry/orders:1.0, minReplicas: 0, maxReplicas: 10 }   # see Worker pools
   configFrom:                         # optional: ConfigMaps whose content is config, merged in order (later wins)
     - configMapRef: { name: shop-defaults, key: process-order.yaml }   # the key's extension picks the format
   config:                             # inline config: wins over configFrom. Part or all of the Rust input struct
@@ -95,7 +102,9 @@ spec:
   timeout: 2h
   serviceAccount: shop-tasks
 status:
-  conditions: [ { type: Valid, status: "True" } ]   # the workflow is registered by at least one worker
+  schemaKnown: true                   # a worker has published the workflow's input schema (kept here)
+  desiredReplicas: 2
+  readyReplicas: 2
 ```
 
 Code says what, the template says how. A task names a profile and no numbers:
@@ -111,7 +120,7 @@ apiVersion: runs.jackdaw.dev/v1alpha1
 kind: WorkflowRun
 metadata: { name: order-8841, namespace: shop }
 spec:
-  templateRef: { name: process-order }   # or `workflow: shop/process_order` without a template
+  templateRef: { name: process-order }   # required: a run names a template, never a workflow or a worker
   input: { orderId: 8841 }               # optional: per-run overrides on top of the template's config
   cancel: false
 status:
@@ -124,7 +133,8 @@ status:
 ```
 
 - `create` writes a `Pending` instance in Postgres and returns the object. An existing name is `409 AlreadyExists`, and
-  invalid input is rejected synchronously (422) against the worker registry.
+  invalid input is rejected synchronously (422) against the input schema kept in the template's status. A template that
+  has not learned its schema yet refuses the run with `503`.
 - `delete` cancels the run, through a finalizer.
 - Subresources: `signal`, `cancel`, `query/<name>`, `history`, and a read-only `status`.
 - `status` is computed from the journal. There is no mirror and no sync loop.
@@ -152,45 +162,209 @@ Status shows the last and next schedule times and the active runs.
 
 ### WorkTask
 
+One attempt of a task that runs in a Pod of its own. The operator makes it and removes it; nobody writes one by hand. Built
+in `jackdaw_operator::worktask`.
+
 ```yaml
 kind: WorkTask
 metadata:
-  name: order-8841-s7-a1
-  ownerReferences: [ { kind: WorkflowRun, name: order-8841, ... } ]
-spec:                                   # immutable
-  run: order-8841
-  step: 7
+  name: wt-5f0c2e0a9b6a5d7c8f3a1b2c4d5e6f70   # the id of the attempt in the store
+  ownerReferences: [ { kind: WorkflowTemplate, name: pipeline } ]
+spec:                                   # does not change
+  template: pipeline
+  task: process_shard
+  run: pipeline-ab12c
   attempt: 1
-  profile: gpu                          # resolved at run start; see Run configuration
-  image: registry/app@sha256:abc...     # the worker's own image, pinned by digest
-  args: ["--run-task", "render_video", "--attempt", "order-8841/7/1"]
 status:
-  podName: order-8841-s7-a1             # informational
+  phase: Running                        # Pending, Running, Succeeded or Failed
+  podName: wt-5f0c2e0a9b6a5d7c8f3a1b2c4d5e6f70
+  message: null                         # why, when it failed
 ```
+
+## Worker pools
+
+Decided 2026-12-19, built in `jackdaw_operator::{template, pool}`. A worker is not a thing you deploy next to the
+operator. A `WorkflowTemplate` describes the pool of workers that runs its workflow, and the control plane creates that
+pool and sizes it from the runs waiting for it. With nothing to do, a pool has **zero pods**. There is no other way to get
+a worker: the chart has no list of them, and a `WorkflowRun` names a template.
+
+A run is still a row in Postgres with a journal, and one worker holds it at a time under a lease. The worker program is
+the one that always existed (`Engine::serve()`); what changed is who creates workers, and when.
+
+```yaml
+kind: WorkflowTemplate
+spec:
+  workflow: shop/process_order
+  version: "1"
+  pool:
+    image: registry.example.com/process-order@sha256:abc...
+    minReplicas: 0           # 0: scale to zero when idle. 1 or more: always warm, no cold start
+    maxReplicas: 10
+    runsPerReplica: 20       # target concurrent runs in one pod
+    idleTimeoutSeconds: 300  # no pending or running runs for this long, then scale down to minReplicas
+    startupLeadSeconds: 30   # start a worker this long before a parked run's timer is due
+    resources: { requests: { cpu: "1", memory: 1Gi } }
+    serviceAccountName: shop-workers
+status:
+  desiredReplicas: 2
+  readyReplicas: 2
+  schemaKnown: true
+  inputSchema: '{"type":"integer"}'   # kept after the workers are gone
+  lastActiveTime: "2026-12-19T10:00:00Z"
+  nextWakeTime: "2026-12-20T09:00:00Z"   # the first parked run's timer
+  message: "scaled to zero: 3 runs wait; the next timer is due at 2026-12-20T09:00:00+00:00"
+```
+
+**How it works**
+
+1. A `WorkflowRun` with a `templateRef` is created. The API resolves the template (workflow and version), validates the
+   input against the schema in the template's status, labels the run with the template and records it as `Pending`.
+2. The **pool controller** (`kube::runtime::Controller` over the templates of the server's namespace) owns a Deployment per
+   template, `<template>-pool`, owned by it. Each pass, every few seconds, it counts the pending and running runs of the
+   template's workflow in the store and applies the Deployment with
+   `desired = clamp(ceil((pending + running) / runsPerReplica), minReplicas, maxReplicas)`.
+3. **A pool never shrinks while any run is pending or running.** Kubernetes chooses which pod of a Deployment to stop, and
+   it could be one in the middle of a run. Only a pool with nothing active, for `idleTimeoutSeconds`, goes down to its
+   floor. (`lastActiveTime` is rewritten at most once a minute, so the timeout is exact to within that.)
+4. **The first schema.** While no schema is known the floor is one pod: it starts, registers the workflow, and the
+   controller copies the input schema from the live worker catalog into `status.inputSchema` (and refreshes it whenever a
+   worker publishes a different one). From then on runs are validated against it with no worker alive.
+5. Pods start, register their workflow and claim runs under leases. On scale-down Kubernetes sends `SIGTERM`, the worker
+   calls `Engine::shutdown`, which releases its leases, and another pod resumes any run from its journal. Steps in flight
+   at that moment are retried: **at-least-once**, as for any worker crash.
+
+Workers run as a non-root user with a read-only root file system and no Kubernetes API token, and read `DATABASE_URL`
+from the Secret that the chart passes to the server (`JACKDAW_WORKER_DATABASE_SECRET`).
+
+**Limits of this version**
+
+- **A waiting run keeps its pool up unless the workers park it.** A worker that does not set
+  `EngineBuilder::park_idle_after` holds a run that sleeps on a timer or waits for a signal, so it counts as running and
+  the pool does not reach zero. See [Scaling to zero](#scaling-to-zero).
+- **One namespace.** The server serves the templates and runs of one namespace (`JACKDAW_NAMESPACE`), with a namespaced
+  `Role`, never a `ClusterRole`. The database Secret is read from that namespace by the workers.
+- **Cold start.** The first run after an idle period waits for a pod to start (scheduling plus image pull). Set
+  `minReplicas: 1` where that matters.
+- **`runsPerReplica` is a target, not a limit.** The engine does not cap how many runs a worker holds at once (its
+  concurrency limits apply to tasks, not to runs), so a worker takes every run it can claim.
+- **Rollouts.** A new image version while runs are in flight is not worked out: the Deployment rolls, workers hand their
+  runs over through the lease, and the version in the workflow id (`shop/order` v1) separates code versions, but a pool
+  serves one version.
+- **`pool.binary`.** Naming a file of the dynamic registry instead of an image is not built.
+
+**Other consequences**
+
+- Autoscaling is in scope, in the simple queue-depth form above. KEDA and HPA are rejected (decision 13).
+- **`WorkTask` is still needed** for tasks that want different resources from the pool's pods (a GPU step in an otherwise
+  light workflow). It may be needed less.
+
+### Scaling to zero
+
+**Built** (2026-12-19), in `jackdaw` and in the pool controller. The engine parks a run (see below), the stores keep a parked
+run as a lease with no owner that runs out at its wake time, and `Control::demand` tells the controller how many runs are
+ready, held and parked and when the first timer is due. Differences from the first sketch: there is no `Waiting` run
+status (a parked run is still `running`, as `Status` has it), and a signal wakes a parked run because **the store's
+`post_message` makes it claimable**, not because the API marks it pending.
+
+Scale to zero is a property of the pool controller. A pool is at zero when `minReplicas` is 0 and nothing needs a worker.
+The controller owns `spec.replicas` of the Deployment (server-side apply, field manager `jackdaw-operator`) and nothing
+else writes it. KEDA or an HPA is rejected: they choose which pod to stop on scale-down, and the controller must be the
+one to decide that no pod holds a run.
+
+**Run states and what each means for the pool.** The run's status stays `running` while it waits; what changes is
+whether a worker holds it. The store tells the controller (`Control::demand`):
+
+| What the store shows | Holds a lease | Needs a worker now | Counts toward demand and idleness |
+|---|---|---|---|
+| **ready**: submitted and unclaimed, yielded by a stopped worker, or its lease ran out | no | yes | yes (`pending`) |
+| **held**: a worker executes it, or waits for it | yes | yes | yes (`running`) |
+| **parked**: waits for a timer or a signal, and no worker holds it | no | no, not until it is due | **no** |
+| ended | no | no | no |
+
+A parked run holds no lease and no pod, so it is safe for the pool to be at zero while it exists. A worker has to ask
+for this: `EngineBuilder::park_idle_after(idle)` makes an engine park the runs it claimed with `serve()` once they have
+had no step working for `idle` and wait only for a timer (due later than `idle`) or a signal. Without it a worker holds
+its waiting runs, which then count as held, as before. A run is never parked while a task or a child workflow runs; a
+**child** workflow that sleeps keeps its parent busy, so the parent's pool stays up.
+
+**How a run is parked.** The engine stops the run's task, writes its journal, and exchanges its lease for one that has no
+owner and runs out at the wake time (the earliest durable timer; for a signal, never). Nothing else changes in the
+store: the claim query only offers instances whose lease has run out, so a parked run is not offered before then.
+`post_message` (every signal and cancel) makes the lease run out at once, and `park` does the same for a message that
+arrived while the owner still held the lease, so a message cannot be stranded. Any worker that claims the run resumes it
+from its journal, as after a crash.
+
+**Going down.** Unchanged: never while a run is pending or held; after `idleTimeoutSeconds` with neither, to
+`minReplicas`. The idle clock restarts whenever a run is active.
+
+**Coming up.** Three things wake a pool at zero, and the controller treats each as demand:
+
+1. **A run is created.** It is ready, so demand is at least 1 on the next pass (at most 5 seconds).
+2. **A signal arrives for a parked run.** `post_message` makes the run ready, so this is case 1. No worker has to be
+   alive to receive it: the signal waits in the store.
+3. **A timer comes due.** Each pass the controller reads the earliest wake time of the template's parked runs
+   (`RunDemand::next_wake`). From `startupLeadSeconds` (default 30) before that time it keeps one worker running, so the
+   pod is ready when the timer fires. If the pod starts late the run is late, never lost: the timer is in the journal and
+   fires when a worker claims the run. The controller polls every 5 seconds, so the lead is exact to within that.
+
+**Status.** `status.nextWakeTime` shows the first timer of the parked runs, and `status.message` says why a pool is the
+size it is: "scaled to zero: 3 runs wait; the next timer is due at ...", "scaled to zero: 2 runs wait for a signal",
+"warm for the timer due at ...", "starting workers: 1 of 3 ready".
+
+**Safety.** A pool reaches zero only when no run is held, so no step is interrupted by it. The remaining at-least-once
+case is a pod that dies on its own, as before. If the wake-up fails (no capacity, image pull error), `readyReplicas` stays
+below `desiredReplicas` and the template reports it in `status.message`.
+
+**Limits.**
+
+- A worker that does not set `park_idle_after` keeps its waiting runs, so the pool never reaches zero for them.
+- Only runs a worker claimed with `serve()` are parked, not those started with `execute()`.
+- A store has to support parking (in-memory, SQLite and PostgreSQL do). Others keep their waiting runs held.
+- `Control::demand` counts runs by lease, over the offered instances of one workflow; it does not distinguish a run
+  held while it waits from one held while it works.
 
 ## Task execution
 
-Remote tasks run in a **Pod of the same image** with different arguments. A `WorkTask` exists exactly while its attempt
-is wanted.
+Built (2026-12-20) in `jackdaw::api::remote` (the engine side) and `jackdaw_operator::worktask` (the operator side).
 
-1. The engine records "task scheduled" in the journal and creates a `WorkTask`. The name is derived from run, step and
-   attempt, so creating it again after a crash is harmless.
-2. The reconciler creates a Pod named after the `WorkTask`, owned by it, with `restartPolicy: Never`. The Pod runs the
-   same binary in task mode: `--run-task <name> --attempt <id>`.
-3. The pod reads its input from the Postgres store, runs the task, writes the result to the store (**the first result
-   written for an attempt wins**) and exits.
-4. The engine sees the result, continues the workflow and deletes the `WorkTask`. Garbage collection removes the Pod.
-   Cancel and timeout do the same.
+**What leaves the worker.** The items of a fan-out (`ctx.for_each`) run outside the worker's process by default, in a
+worker that serves runs. `.local()` keeps a fan-out in the worker, and `.remote()` sends a single `ctx.call` out. Retries,
+timeouts, the cache, the limits and the journal stay in the worker; only the call of the task's own code moves. The
+`futures::join!` and `try_join!` branches are invisible to the engine, so they stay unless marked `.remote()`.
 
-The binary needs one early check in `main` (for example `engine.run_task_if_requested().await?`). With
-`Program::<W>::main()` it can happen automatically.
+**Where it goes is decided by the context** (`RemoteMode`, from `EngineBuilder::remote_mode` or `JACKDAW_REMOTE`):
 
-Consequences of using a bare Pod instead of a Job:
+| Context | Where a remote task runs |
+|---|---|
+| `kubernetes` (the pool controller sets it on workers) | a Pod of its own, from a `WorkTask` |
+| `subprocess` (a worker that serves, outside a cluster) | a child process of the same program |
+| `in-process` (an engine that does not serve, tests) | the worker, as an ordinary task |
+
+**In a cluster** a worker needs no Kubernetes permission, because the store is the channel:
+
+1. The worker records a task attempt in the store (`task_attempts`: the input, the task, the run, the attempt number) and
+   waits for its answer. The id is derived from run, step and attempt, so recording it again after a crash is harmless.
+2. The operator reads the attempts and makes a `WorkTask` for each, and a Pod named after it, owned by it, with
+   `restartPolicy: Never`. The Pod is the pool's image and entrypoint with `JACKDAW_TASK_ATTEMPT=<id>`; the program's
+   `Engine::serve` (or `run_task_if_requested`) sees that, runs the one attempt and ends.
+3. The Pod reads the input from the store, runs the task and writes the answer (**the first answer for an attempt
+   wins**), a result or the task's own failure.
+4. The worker sees the answer and continues. It removes the attempt; the operator sees that and removes the `WorkTask`,
+   and garbage collection removes the Pod. A step that is cancelled or times out removes the attempt the same way.
+
+A Pod that fails without an answer (OOM-killed, evicted, an image that cannot be pulled) is answered by the operator with
+a **retryable** failure, so the step's retry policy decides what next. A Pod that is lost while its attempt is wanted is
+made again. So a task runs **at least once**; side effects of a duplicate run are the task author's concern, as for any
+retried task. An attempt that no template can run (no `WorkflowTemplate` for its workflow and version) is failed for good.
+
+Consequences of a bare Pod instead of a Job:
 
 - Retries are jackdaw's. The Job retry and TTL features are not needed.
-- A Pod on a lost node is evicted and deleted, and the reconciler recreates it. This gives rescheduling, with
-  **at-least-once** execution. Side effects of a duplicate run are the task author's concern, as for any retried task.
-- Tasks in a stateful `#[tasks] impl` must rebuild `self` from config in the new pod, or be rejected for remote use.
+- Every attempt pays for a Pod start (scheduling and the image pull), a few seconds. That suits heavy or isolated work and
+  is the price of splitting a fan-out, which is why `.local()` exists.
+- A Pod is as big as the pool's `resources`; there is no per-task size yet.
+- Tasks in a stateful `#[tasks] impl` cannot be rebuilt in a fresh Pod. Today they would fail there as the task is not
+  registered by the program that the Pod runs; they should be refused when the worker registers.
 
 ## Run configuration
 
@@ -350,6 +524,7 @@ path without proofs. Decide on the ESR proof after seeing the size.
 | Conditional journal append (expected sequence) | stores without leases (optional here) |
 | `/healthz` and `/readyz` | Kubernetes |
 | Require `JsonSchema` on workflow inputs and on signal, update and query argument types (unconditional, via the `Payload` trait). **Done.**, re-export `schemars`, and publish each schema to the registry | create-time and subresource validation. This is a breaking change (0.4.0). |
+| `EngineBuilder::park_idle_after`, `PersistenceProvider::{park, claim_summary}` (parked runs are leases with no owner that run out at the wake time), `post_message` waking a parked run, and `Control::demand` | scaling to zero with waiting runs. **Done.** |
 | `Layers::layer(value)` and `Layers::text(format, content)`, and use of the `config` feature in the server | template and ConfigMap config merging |
 
 ## Implementation status
@@ -398,7 +573,7 @@ Known gaps in what is done:
   writes. Each run has one row (its latest change, or a tombstone), so there is no event log to compact. A run's lease is
   kept until its end is recorded, so a crash in between is repaired by the next claim.
 - `jackdaw-operator::api`: discovery, get, list, watch, create, delete and `Table` for `WorkflowRun`, tried with
-  `kubectl` 1.34 against PostgreSQL (with `--validate=false`: there is no OpenAPI document yet). A run is a resource when its id is `<namespace>.<name>`. `status.phase` is `Pending`, `Running`,
+  `kubectl` 1.34 against PostgreSQL (with `--validate=false`: there is no OpenAPI document yet). A run is a resource when its id is `<namespace>.<name>`, or a valid name without a namespace, which is then a run of the namespace the server serves (so the runs the UI starts are visible too). `status.phase` is `Pending`, `Running`,
   `Succeeded`, `Failed` or `Cancelled`.
 
 Known gaps in the watch and the API:
@@ -411,15 +586,18 @@ Known gaps in the watch and the API:
   the first page (the watch from the first page's `resourceVersion` makes up the difference), and can hold fewer than
   `limit`.
 - With leases off, or for a YAML run, a change whose recording fails is not retried.
-- Create is a plain Kubernetes create: an existing name is `409 AlreadyExists`, whatever its spec. `spec.version` may
-  be left out when live workers register one version. `dryRun`, `ownerReferences` and `finalizers` are refused, so
-  `CronWorkflow` ownership needs `ownerReferences` first.
+- Create is a plain Kubernetes create: an existing name is `409 AlreadyExists`, whatever its spec. `spec.templateRef` is
+  required and the workflow and version come from the template. `dryRun`, `ownerReferences` and `finalizers` are
+  refused, so `CronWorkflow` ownership needs `ownerReferences` first.
 - Delete removes an ended or unstarted run at once. A running one is cancelled, shows `deletionTimestamp` and the
   `runs.jackdaw.dev/cancel` finalizer, and is removed by the worker that ends it. With no worker for its workflow it
   stays terminating. A running YAML run cannot be deleted.
 - Not yet: `update` and `patch` (so `spec.cancel`, relabelling, and applying a changed manifest do not work), label
-  selectors, `Waiting` phase and `waitingOn`, `output` and `error` in status, subresources, authentication, TLS,
-  OpenAPI, and registration as an `APIService`.
+  selectors, `Waiting` phase and `waitingOn`, `output` and `error` in status, subresources, authentication (the
+  front-proxy client certificate, and `SubjectAccessReview`), and OpenAPI.
+- Done: TLS (`jackdaw_operator::tls`, from `JACKDAW_TLS_CERT` and `JACKDAW_TLS_KEY`; the certificate is read once), and
+  registration as an `APIService` by the chart (`tls.enabled` and `apiService.enabled`, with a Helm-generated or a
+  cert-manager certificate). Registered without authentication, it is opt-in.
 
 - Web UI (`web/`, `jackdaw::server::ui`) over the JSON API, with `Control::history` for each run's timeline.
 
@@ -428,7 +606,15 @@ beside the change feed; Redb reads every instance.
 
 Gaps in the server so far: no authentication (put a layer in front), no queries or updates, and no event stream.
 
-Not started in `jackdaw-operator`: the CRDs, the controllers and task pods.
+- `jackdaw-operator::{template, pool}`: the `WorkflowTemplate` CRD (`chart/crds/`, generated by `mise run crd` and checked
+  by a test), the pool controller (`kube` 5) and create-from-template. The scaling rule and the Deployment it applies are
+  unit-tested; the controller against a cluster is covered by the kind test (`mise run test-kind`) only.
+
+Scale to zero with waiting runs is built: workers that set `park_idle_after` let go of runs that only wait, the
+controller wakes the pool for a timer `startupLeadSeconds` ahead, and a signal wakes a parked run through the store
+(unit-tested, and tested against the in-memory, SQLite and PostgreSQL stores; the pool against a cluster is not).
+
+Not started in `jackdaw-operator`: `CronWorkflow`, `WorkTask` and its reconciler, and task pods.
 
 ## Operations
 

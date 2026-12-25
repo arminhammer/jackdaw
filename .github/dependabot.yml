@@ -22,5 +22,5 @@ updates:
       actions-minor:
         update-types: ["minor"]
     ignore:
-      # Pinned on purpose: 1.99.0 matches rust-toolchain.toml and 1.94 is the MSRV.
+      # Pinned on purpose: 1.99.0 matches rust-toolchain.toml and 1.95 is the MSRV.
       - dependency-name: "dtolnay/rust-toolchain"

@@ -40,12 +40,32 @@ export interface Handler {
 	schema: unknown;
 }
 
+/** What live workers register for a workflow: its schemas and signals. Empty while no worker is running. */
 export interface WorkflowEntry {
 	id: WorkflowId;
 	input_schema: unknown;
 	signals: Handler[];
 	updates: Handler[];
 	workers: number;
+}
+
+/** A `WorkflowTemplate`: the workflow it runs and the pool of workers behind it. */
+export interface TemplateEntry {
+	namespace: string;
+	name: string;
+	/** The workflow as `namespace/name`. */
+	workflow: string;
+	version: string;
+	image: string | null;
+	minReplicas: number;
+	maxReplicas: number;
+	desiredReplicas: number;
+	readyReplicas: number;
+	schemaKnown: boolean;
+	inputSchema: unknown;
+	message: string | null;
+	nextWakeTime: string | null;
+	lastActiveTime: string | null;
 }
 
 export interface Worker {
@@ -131,10 +151,36 @@ export const api = {
 		call<{ items: RunEvent[] }>('GET', `${run(id)}/history`).then((r) => r.items),
 	changes: (since?: number) =>
 		call<Changes>('GET', since === undefined ? '/changes' : `/changes?since=${since}`),
+	/** The catalog of live workers, which lists the signals of a workflow. */
 	workflows: () => call<{ items: WorkflowEntry[] }>('GET', '/workflows').then((r) => r.items),
+	templates: () => call<{ items: TemplateEntry[] }>('GET', '/templates').then((r) => r.items),
 	workers: () => call<{ items: Worker[] }>('GET', '/workers').then((r) => r.items),
-	submit: (request: { workflow: WorkflowId; id?: string; input: unknown }) =>
-		call<{ id: string; created: boolean }>('POST', '/runs', request),
+	/**
+	 * Creates a `WorkflowRun` of a template through the Kubernetes API the server also serves, which checks the input
+	 * against the schema the template has learned and starts a worker if the pool is at zero. Returns the run's id.
+	 */
+	start: async (template: TemplateEntry, input: unknown, name?: string) => {
+		const response = await fetch(
+			`/apis/runs.jackdaw.dev/v1alpha1/namespaces/${encodeURIComponent(template.namespace)}/workflowruns`,
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					apiVersion: 'runs.jackdaw.dev/v1alpha1',
+					kind: 'WorkflowRun',
+					metadata: name ? { name } : { generateName: `${template.name}-` },
+					spec: { templateRef: { name: template.name }, input }
+				})
+			}
+		);
+		const value = (await response.json().catch(() => undefined)) as
+			| { message?: string; metadata?: { namespace?: string; name?: string } }
+			| undefined;
+		if (!response.ok) {
+			throw new ApiError(response.status, value?.message ?? `the server answered ${response.status}`);
+		}
+		return `${value?.metadata?.namespace}.${value?.metadata?.name}`;
+	},
 	signal: (id: string, name: string, argument: unknown) =>
 		call<void>('POST', `${run(id)}/signals/${encodeURIComponent(name)}`, argument),
 	cancel: (id: string) => call<void>('POST', `${run(id)}/cancel`),

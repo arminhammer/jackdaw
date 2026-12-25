@@ -167,7 +167,7 @@ submodules/       the Open Workflow specification, for the conformance tests
 ## Development
 
 The toolchain is pinned in `rust-toolchain.toml` (Rust 1.99 for development); the minimum supported Rust version is
-1.94. Tools and common tasks are managed with [mise](https://mise.jdx.dev)
+1.95. Tools and common tasks are managed with [mise](https://mise.jdx.dev)
 (`mise trust && mise install` once):
 
 ```sh

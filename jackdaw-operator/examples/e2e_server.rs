@@ -7,6 +7,7 @@
 use jackdaw::PersistenceProvider;
 use jackdaw::prelude::*;
 use jackdaw::providers::persistence::InMemoryPersistence;
+use jackdaw_operator::template::{Resolved, StaticTemplates};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -114,7 +115,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .workflow::<Reminder>()
         .build()?;
     let control = engine("e2e-control").build()?;
-    let app = jackdaw::server::router(Arc::new(control)).merge(jackdaw::server::ui());
+    // Two templates of the `shop` namespace: one whose pool has published the schema, and one whose pool has not.
+    let templates = StaticTemplates::new([
+        (
+            ("shop".to_string(), "order".to_string()),
+            Resolved {
+                workflow_namespace: "shop".to_string(),
+                workflow_name: "order".to_string(),
+                version: "1".to_string(),
+                input_schema: Some(serde_json::to_value(jackdaw::schemars::schema_for!(Order))?),
+            },
+        ),
+        (
+            ("shop".to_string(), "unlearned".to_string()),
+            Resolved {
+                workflow_namespace: "shop".to_string(),
+                workflow_name: "reminder".to_string(),
+                version: "1".to_string(),
+                input_schema: None,
+            },
+        ),
+    ]);
+    let control = Arc::new(control);
+    let app = jackdaw::server::router(control.clone())
+        .merge(jackdaw::server::ui())
+        .merge(jackdaw_operator::api::router(
+            control,
+            Arc::new(templates),
+            jackdaw_operator::api::Options {
+                namespace: "shop".to_string(),
+                ..jackdaw_operator::api::Options::default()
+            },
+        ));
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tokio::spawn(async move { worker.serve().await });
     axum::serve(listener, app).await?;

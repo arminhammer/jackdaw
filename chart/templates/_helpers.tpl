@@ -32,6 +32,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{/* The name of the Secret that holds the database URL, and the key of the URL in it. */}}
+{{- define "jackdaw.databaseSecretName" -}}
+{{- if .Values.database.existingSecret }}{{ .Values.database.existingSecret }}{{ else }}{{ include "jackdaw.fullname" . }}-database{{ end }}
+{{- end }}
+
+{{- define "jackdaw.databaseSecretKey" -}}
+{{- if .Values.database.existingSecret }}{{ .Values.database.secretKey }}{{ else }}url{{ end }}
+{{- end }}
+
 {{/* The Secret and key that hold the database URL. Fails unless exactly one source of it is set. */}}
 {{- define "jackdaw.databaseEnv" -}}
 {{- $sources := 0 }}
@@ -76,4 +85,43 @@ app.kubernetes.io/instance: {{ .Release.Name }}
     runAsUser: 65532
     runAsGroup: 65532
     {{- toYaml .Values.securityContext | nindent 4 }}
+{{- end }}
+
+{{/* The Secret that holds the serving certificate: tls.crt, tls.key and the CA that signed it, ca.crt. */}}
+{{- define "jackdaw.tlsSecretName" -}}
+{{ include "jackdaw.fullname" . }}-tls
+{{- end }}
+
+{{/* The DNS names of the Service, as a JSON list: what the kube-apiserver and the other pods connect to. */}}
+{{- define "jackdaw.serviceHosts" -}}
+{{- $name := include "jackdaw.fullname" . -}}
+{{- list $name (printf "%s.%s" $name .Release.Namespace) (printf "%s.%s.svc" $name .Release.Namespace) (printf "%s.%s.svc.cluster.local" $name .Release.Namespace) | toJson -}}
+{{- end }}
+
+{{/* The APIService that makes the WorkflowRun API part of the cluster's API. Given `root` and `caBundle` (base64; empty
+     when cert-manager injects it). */}}
+{{- define "jackdaw.apiService" -}}
+{{- $root := .root -}}
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.runs.jackdaw.dev
+  labels:
+    {{- include "jackdaw.labels" $root | nindent 4 }}
+  {{- if $root.Values.tls.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $root.Release.Namespace }}/{{ include "jackdaw.tlsSecretName" $root }}
+  {{- end }}
+spec:
+  group: runs.jackdaw.dev
+  version: v1alpha1
+  groupPriorityMinimum: 1000
+  versionPriority: 15
+  service:
+    name: {{ include "jackdaw.fullname" $root }}
+    namespace: {{ $root.Release.Namespace }}
+    port: {{ $root.Values.service.port }}
+  {{- if .caBundle }}
+  caBundle: {{ .caBundle }}
+  {{- end }}
 {{- end }}

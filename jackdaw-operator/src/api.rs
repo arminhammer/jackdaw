@@ -2,19 +2,26 @@
 //! discovery, get, list, watch, create and delete, with `Table` output for `kubectl get`. It is a view of the runs behind a
 //! [`Control`]; nothing is stored here.
 //!
-//! **There is no authentication and no TLS.** Do not expose it, and do not register it as an `APIService`, yet.
+//! **There is no authentication.** Do not expose it. TLS is in [`crate::tls`], and the chart can register this API as
+//! an `APIService`, but the server does not yet check that a request came through the kube-apiserver (the front-proxy
+//! client certificate), so whoever reaches it directly is not checked.
 //!
 //! # Names
 //!
 //! A run is visible as the `WorkflowRun` `name` in `namespace` when its run id is `<namespace>.<name>`. A namespace
-//! cannot contain a dot, so the split is unambiguous. Runs with other ids (the generated ones, for instance) are not
-//! Kubernetes resources and do not appear.
+//! cannot contain a dot, so the split is unambiguous. A run whose id has no namespace (the generated ones, such as
+//! those of the web UI) is the `WorkflowRun` of that id, in the namespace the server serves ([`Options::namespace`]).
+//! Such an id is shown only if it is a valid name (lowercase letters, digits and dashes, at most 63 characters), as
+//! a UUID is; other ids are not Kubernetes resources and do not appear. If `<namespace>.<name>` and a bare `<name>`
+//! both exist, the first is the one that the name stands for.
 //!
 //! # Creating and deleting
 //!
-//! Creating a `WorkflowRun` submits the run; a worker runs it. `spec` has `workflow` (`namespace/name`), `version`
-//! (optional when workers register exactly one) and `input`. The input is checked against the schema live workers
-//! register. A name that exists is `409 AlreadyExists`. The spec cannot be changed afterwards.
+//! Creating a `WorkflowRun` submits the run; a worker of the template's pool runs it. `spec.templateRef.name` names a
+//! [`WorkflowTemplate`](crate::template) of the same namespace, which fixes the workflow and its version. `spec.input`
+//! is checked against the input schema that the template has learned from the workflow's workers; until it has learned
+//! one the run is refused with `503`, since the pool is starting to find out. A name that exists is
+//! `409 AlreadyExists`. The spec cannot be changed afterwards.
 //!
 //! Deleting a run that has ended, or has not started, removes it. A running one is cancelled first: it shows a
 //! `deletionTimestamp` and a finalizer until it has ended.
@@ -27,6 +34,7 @@
 //! came and went between two looks at the store are not replayed. Nothing is compacted, so a watch can resume from any
 //! revision the store has reached; one ahead of the store (a restored backup) gets `410 Expired`.
 
+use crate::template::Templates;
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -50,6 +58,8 @@ pub const GROUP: &str = "runs.jackdaw.dev";
 pub const VERSION: &str = "v1alpha1";
 
 const PLURAL: &str = "workflowruns";
+/// The label that records which template a run was created from.
+const TEMPLATE_LABEL: &str = "runs.jackdaw.dev/template";
 const KIND: &str = "WorkflowRun";
 /// The finalizer a run shows while it is cancelled in order to be deleted.
 const FINALIZER: &str = "runs.jackdaw.dev/cancel";
@@ -61,18 +71,22 @@ const WATCH_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct Options {
     /// How often an idle watch looks for changes.
     pub poll: Duration,
+    /// The namespace in which runs whose id has no namespace of its own appear.
+    pub namespace: String,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             poll: Duration::from_millis(500),
+            namespace: "default".to_string(),
         }
     }
 }
 
 struct Api {
     control: Arc<dyn Control>,
+    templates: Arc<dyn Templates>,
     options: Options,
 }
 
@@ -80,10 +94,15 @@ type Shared = State<Arc<Api>>;
 
 /// The routes of the API: discovery under `/api` and `/apis`, and the resource under
 /// `/apis/runs.jackdaw.dev/v1alpha1`.
-pub fn router(control: Arc<dyn Control>, options: Options) -> Router {
+pub fn router(
+    control: Arc<dyn Control>,
+    templates: Arc<dyn Templates>,
+    options: Options,
+) -> Router {
     let base = format!("/apis/{GROUP}/{VERSION}");
     Router::new()
         .route("/api", get(core_versions))
+        .route("/v1/templates", get(list_templates))
         .route("/apis", get(groups))
         .route(&format!("/apis/{GROUP}"), get(group))
         .route(&base, get(resources))
@@ -96,7 +115,11 @@ pub fn router(control: Arc<dyn Control>, options: Options) -> Router {
             &format!("{base}/namespaces/{{namespace}}/{PLURAL}/{{name}}"),
             get(get_run).delete(delete_run),
         )
-        .with_state(Arc::new(Api { control, options }))
+        .with_state(Arc::new(Api {
+            control,
+            templates,
+            options,
+        }))
 }
 
 // ---- discovery ----
@@ -137,6 +160,18 @@ async fn resources() -> Json<Value> {
             "verbs": ["create", "delete", "get", "list", "watch"]
         }]
     }))
+}
+
+/// The templates of the served namespace, for the web UI. It is not part of the Kubernetes API.
+async fn list_templates(State(api): Shared) -> Response {
+    match api.templates.list(&api.options.namespace).await {
+        Ok(items) => Json(json!({"items": items})).into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": {"kind": "unavailable", "message": error.to_string()}})),
+        )
+            .into_response(),
+    }
 }
 
 // ---- errors ----
@@ -223,10 +258,40 @@ impl IntoResponse for Failure {
 // ---- objects ----
 
 /// The namespace and name of a run id, if it is one a Kubernetes resource can have.
-fn split_id(id: &str) -> Option<(&str, &str)> {
-    let (namespace, name) = id.split_once('.')?;
+///
+/// An id without a dot is the name of a run in `home`, the namespace the server serves.
+fn split_id<'a>(home: &'a str, id: &'a str) -> Option<(&'a str, &'a str)> {
+    let Some((namespace, name)) = id.split_once('.') else {
+        return is_label(id).then_some((home, id));
+    };
     (is_label(namespace) && name.len() <= 253 && name.split('.').all(is_label))
         .then_some((namespace, name))
+}
+
+/// The ids that the resource `namespace`/`name` can be, the one that `create` makes first.
+fn candidate_ids(home: &str, namespace: &str, name: &str) -> Vec<String> {
+    let mut ids = vec![format!("{namespace}.{name}")];
+    if namespace == home {
+        ids.push(name.to_string());
+    }
+    ids.retain(|id| split_id(home, id) == Some((namespace, name)));
+    ids
+}
+
+/// The id of the run that is the resource `namespace`/`name`, with its details, if there is one.
+async fn find(
+    api: &Api,
+    namespace: &str,
+    name: &str,
+) -> Result<Option<(String, jackdaw::server::RunDetails)>, Error> {
+    for id in candidate_ids(&api.options.namespace, namespace, name) {
+        match api.control.get(&id).await {
+            Ok(details) => return Ok(Some((id, details))),
+            Err(Error::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 fn is_label(text: &str) -> bool {
@@ -263,8 +328,8 @@ struct Resource {
 }
 
 impl Resource {
-    fn new(id: &str, revision: u64, run: Option<RunSummary>) -> Option<Self> {
-        let (namespace, name) = split_id(id)?;
+    fn new(home: &str, id: &str, revision: u64, run: Option<RunSummary>) -> Option<Self> {
+        let (namespace, name) = split_id(home, id)?;
         Some(Self {
             namespace: namespace.to_string(),
             name: name.to_string(),
@@ -312,17 +377,23 @@ impl Resource {
             "metadata": self.metadata()
         });
         if let (Some(run), Some(fields)) = (&self.run, object.as_object_mut()) {
-            let mut spec = json!({
-                "workflow": format!("{}/{}", run.workflow.namespace, run.workflow.name),
-                "version": run.workflow.version
-            });
+            let mut spec = json!({});
+            if let (Some(template), Some(spec)) =
+                (run.labels.get(TEMPLATE_LABEL), spec.as_object_mut())
+            {
+                spec.insert("templateRef".to_string(), json!({ "name": template }));
+            }
             if let (Some(input), Some(spec)) = (&run.input, spec.as_object_mut())
                 && !input.is_null()
             {
                 spec.insert("input".to_string(), input.clone());
             }
             fields.insert("spec".to_string(), spec);
-            let mut status = json!({"phase": phase(&run.status)});
+            let mut status = json!({
+                "phase": phase(&run.status),
+                "workflow": format!("{}/{}", run.workflow.namespace, run.workflow.name),
+                "version": run.workflow.version
+            });
             if let (Some(started), Some(status)) = (run.started_at, status.as_object_mut()) {
                 status.insert("startedAt".to_string(), json!(timestamp(started)));
             }
@@ -459,7 +530,12 @@ async fn snapshot(
     if let Some(limit) = limit.filter(|limit| *limit > 0 && scope.name.is_none()) {
         filter = filter.limit(limit);
     }
-    if let Some(namespace) = &scope.namespace {
+    // The home namespace also holds the runs whose id has no namespace, which no prefix picks out.
+    if let Some(namespace) = scope
+        .namespace
+        .as_ref()
+        .filter(|n| **n != api.options.namespace)
+    {
         filter = filter.id_prefix(format!("{namespace}."));
     }
     let revision = match token {
@@ -477,7 +553,9 @@ async fn snapshot(
     let resources = page
         .items
         .into_iter()
-        .filter_map(|run| Resource::new(&run.id.clone(), revision, Some(run)))
+        .filter_map(|run| {
+            Resource::new(&api.options.namespace, &run.id.clone(), revision, Some(run))
+        })
         .filter(|resource| scope.covers(resource))
         .collect();
     let next = page.next.map(|cursor| format!("{revision}/{cursor}"));
@@ -542,18 +620,12 @@ async fn get_run(
     Path((namespace, name)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
-    let id = format!("{namespace}.{name}");
-    if split_id(&id) != Some((namespace.as_str(), name.as_str())) {
-        return Err(Failure::not_found(&name));
-    }
     let revision = api.control.changes(None, 1).await?.revision;
-    let run = match api.control.get(&id).await {
-        Ok(details) => details.summary,
-        Err(Error::NotFound(_)) => return Err(Failure::not_found(&name)),
-        Err(error) => return Err(error.into()),
-    };
-    let resource =
-        Resource::new(&id, revision, Some(run)).ok_or_else(|| Failure::not_found(&name))?;
+    let (id, details) = find(&api, &namespace, &name)
+        .await?
+        .ok_or_else(|| Failure::not_found(&name))?;
+    let resource = Resource::new(&api.options.namespace, &id, revision, Some(details.summary))
+        .ok_or_else(|| Failure::not_found(&name))?;
     let body = if wants_table(&headers) {
         table(&[resource], revision)
     } else {
@@ -592,12 +664,17 @@ struct NewMetadata {
 
 /// Unknown fields are refused: a misspelt `input` must not start a run without one.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct NewSpec {
-    workflow: String,
-    version: Option<String>,
+    template_ref: TemplateRef,
     #[serde(default)]
     input: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateRef {
+    name: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -626,34 +703,31 @@ fn already_exists(name: &str) -> Failure {
     )
 }
 
-/// The version asked for, or the only one workers register for the workflow.
-async fn version_of(
-    api: &Api,
-    namespace: &str,
-    name: &str,
-    asked: Option<String>,
-) -> Result<String, Failure> {
-    if let Some(version) = asked {
-        return Ok(version);
-    }
-    let versions: Vec<String> = api
-        .control
-        .workflows()
-        .await?
-        .into_iter()
-        .map(|entry| entry.description.id)
-        .filter(|id| id.namespace == namespace && id.name == name)
-        .map(|id| id.version)
+fn unavailable(message: impl Into<String>) -> Failure {
+    Failure::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ServiceUnavailable",
+        message,
+    )
+}
+
+/// Checks `input` against `schema`, naming each field that does not fit.
+fn check_input(schema: &Value, input: &Value, workflow: &WorkflowId) -> Result<(), Failure> {
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(schema)
+        .map_err(|e| unavailable(format!("the input schema of {workflow} is not valid: {e}")))?;
+    let problems: Vec<String> = validator
+        .iter_errors(input)
+        .map(|error| format!("{error} (at `{}`)", error.instance_path()))
         .collect();
-    match versions.as_slice() {
-        [only] => Ok(only.clone()),
-        [] => Err(invalid(format!(
-            "spec.version is required: no live worker registers {namespace}/{name}"
-        ))),
-        several => Err(invalid(format!(
-            "spec.version is required: workers register versions {} of {namespace}/{name}",
-            several.join(", ")
-        ))),
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "spec.input is not valid for {workflow}: {}",
+            problems.join("; ")
+        )))
     }
 }
 
@@ -697,28 +771,49 @@ async fn create_run(
         (_, None) => return Err(invalid("metadata.name is required")),
     };
     let id = format!("{namespace}.{name}");
-    if split_id(&id) != Some((namespace.as_str(), name.as_str())) {
+    if candidate_ids(&api.options.namespace, &namespace, &name).is_empty() {
         return Err(invalid(format!(
             "`{namespace}` and `{name}` must be lowercase DNS names"
         )));
     }
     let spec = new.spec.ok_or_else(|| invalid("spec is required"))?;
-    let Some((workflow_namespace, workflow_name)) = spec.workflow.split_once('/') else {
-        return Err(invalid("spec.workflow must be `namespace/name`"));
-    };
-    match api.control.get(&id).await {
-        Ok(_) => return Err(already_exists(&name)),
-        Err(Error::NotFound(_)) => {}
-        Err(error) => return Err(error.into()),
+    // A run with that name exists, whichever kind of id it has.
+    if find(&api, &namespace, &name).await?.is_some() {
+        return Err(already_exists(&name));
     }
-    let version = version_of(&api, workflow_namespace, workflow_name, spec.version).await?;
+    let template_name = spec.template_ref.name;
+    let template = api
+        .templates
+        .get(&namespace, &template_name)
+        .await
+        .map_err(|e| unavailable(e.to_string()))?
+        .ok_or_else(|| {
+            Failure::new(
+                StatusCode::NOT_FOUND,
+                "NotFound",
+                format!("workflowtemplates.jackdaw.dev \"{template_name}\" not found in namespace \"{namespace}\""),
+            )
+        })?;
+    let workflow = WorkflowId::new(
+        template.workflow_namespace,
+        template.workflow_name,
+        template.version,
+    );
+    let Some(schema) = template.input_schema else {
+        return Err(unavailable(format!(
+            "the template {template_name} has not learned the input schema of {workflow} yet: its workers are starting; try again shortly"
+        )));
+    };
+    check_input(&schema, &spec.input, &workflow)?;
+    let mut labels = metadata.labels;
+    labels.insert(TEMPLATE_LABEL.to_string(), template_name);
     let submitted = api
         .control
         .submit(SubmitRequest {
-            workflow: WorkflowId::new(workflow_namespace, workflow_name, version),
+            workflow,
             id: Some(id.clone()),
             input: spec.input,
-            labels: metadata.labels,
+            labels,
             annotations: metadata.annotations,
         })
         .await
@@ -734,8 +829,8 @@ async fn create_run(
     }
     let revision = api.control.changes(None, 1).await?.revision;
     let run = api.control.get(&id).await?.summary;
-    let resource =
-        Resource::new(&id, revision, Some(run)).ok_or_else(|| Failure::not_found(&name))?;
+    let resource = Resource::new(&api.options.namespace, &id, revision, Some(run))
+        .ok_or_else(|| Failure::not_found(&name))?;
     let body = if wants_table(&headers) {
         table(&[resource], revision)
     } else {
@@ -774,18 +869,12 @@ async fn delete_run(
             .0
     };
     refuse_dry_run(query.dry_run.is_some() || !options.dry_run.is_empty())?;
-    let id = format!("{namespace}.{name}");
-    if split_id(&id) != Some((namespace.as_str(), name.as_str())) {
-        return Err(Failure::not_found(&name));
-    }
     let revision = api.control.changes(None, 1).await?.revision;
-    let run = match api.control.get(&id).await {
-        Ok(details) => details.summary,
-        Err(Error::NotFound(_)) => return Err(Failure::not_found(&name)),
-        Err(error) => return Err(error.into()),
-    };
-    let mut resource =
-        Resource::new(&id, revision, Some(run)).ok_or_else(|| Failure::not_found(&name))?;
+    let (id, details) = find(&api, &namespace, &name)
+        .await?
+        .ok_or_else(|| Failure::not_found(&name))?;
+    let mut resource = Resource::new(&api.options.namespace, &id, revision, Some(details.summary))
+        .ok_or_else(|| Failure::not_found(&name))?;
     let uid = resource.metadata().get("uid").cloned();
     if let Some(wanted) = options.preconditions.uid
         && uid.as_ref().and_then(Value::as_str) != Some(wanted.as_str())
@@ -852,8 +941,12 @@ impl Watch {
                 ChangeKind::Modified => "MODIFIED",
                 ChangeKind::Deleted => "DELETED",
             };
-            if let Some(resource) = Resource::new(&change.id, change.revision, change.run)
-                && self.scope.covers(&resource)
+            if let Some(resource) = Resource::new(
+                &self.api.options.namespace,
+                &change.id,
+                change.revision,
+                change.run,
+            ) && self.scope.covers(&resource)
             {
                 self.queued.push_back((kind, resource));
             }

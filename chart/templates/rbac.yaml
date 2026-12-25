@@ -1,0 +1,46 @@
+# What the server may do, in this release's namespace only: read WorkflowTemplates and keep their status, manage the
+# Deployments of their worker pools, and make a WorkTask and a Pod for each task attempt that runs outside a worker. It is
+# a Role, not a ClusterRole.
+{{- if .Values.serviceAccount.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "jackdaw.fullname" . }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [jackdaw.dev]
+    resources: [workflowtemplates]
+    verbs: [get, list, watch]
+  - apiGroups: [jackdaw.dev]
+    resources: [workflowtemplates/status]
+    verbs: [get, patch, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, patch, update, delete]
+  # The attempts of tasks that run in a Pod of their own: a WorkTask for each, and the Pod it owns.
+  - apiGroups: [jackdaw.dev]
+    resources: [worktasks]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [jackdaw.dev]
+    resources: [worktasks/status]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "jackdaw.fullname" . }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "jackdaw.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "jackdaw.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

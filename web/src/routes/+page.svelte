@@ -75,13 +75,22 @@
 	const matching = $derived(total(tallies, only, workflow));
 	const pages = $derived(Math.max(Math.ceil(matching / PAGE), cursors.length + 1));
 
-	/** Whether a live worker registers the run's workflow: without one, a pending run waits. */
+	/**
+	 * Whether nothing can run a pending run: no live worker registers its workflow and no template has a pool that
+	 * would start one. A run whose pool is at zero is not orphaned: the pool starts a worker for it.
+	 */
 	const orphaned = (run: RunSummary) =>
 		run.status === 'pending' &&
-		!live.workflows.some(
-			(entry) =>
-				workflowName(entry.id) === workflowName(run.workflow) &&
-				entry.id.version === run.workflow.version
+		!live.workers.some((worker) =>
+			worker.workflows.some(
+				(entry) =>
+					workflowName(entry.id) === workflowName(run.workflow) &&
+					entry.id.version === run.workflow.version
+			)
+		) &&
+		!live.templates.some(
+			(template) =>
+				template.workflow === workflowName(run.workflow) && template.version === run.workflow.version
 		);
 
 	const age = (run: RunSummary) =>
@@ -135,8 +144,8 @@
 {:else if tallies.length === 0 && !search.trim()}
 	<div class="card empty">
 		<h2>No runs yet</h2>
-		<p>Start one from the Workflows page.</p>
-		<a class="btn purple" href="#/workflows">Go to workflows</a>
+		<p>Start one from the Templates page.</p>
+		<a class="btn purple" href="#/templates">Go to templates</a>
 	</div>
 {:else if view === 'board'}
 	<section class="board" class:single={only} aria-label="Board">

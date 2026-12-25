@@ -76,8 +76,8 @@ pub mod mcp;
 mod ui;
 
 pub use control::{
-    ChangeKind, Changes, Control, RunChange, RunDetails, RunEvent, RunPage, RunSummary, RunTally,
-    SubmitRequest,
+    ChangeKind, Changes, Control, RunChange, RunDemand, RunDetails, RunEvent, RunPage, RunSummary,
+    RunTally, SubmitRequest,
 };
 pub use http::{Options, router, router_with};
 #[cfg(feature = "ui")]

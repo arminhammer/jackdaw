@@ -13,7 +13,7 @@ use super::deletion::RunMetadata;
 use super::engine::Status;
 use super::error::{Divergence, Error, Fault, StepError, error_types};
 use super::event::{Event, EventLog};
-use super::task::{BoxFuture, NativeTask, Retry, TaskContext, TaskOptions, TaskTarget};
+use super::task::{BoxFuture, NativeTask, Placement, Retry, TaskContext, TaskOptions, TaskTarget};
 use super::workflow::{
     Dependency, ReplayMode, RunTarget, SyncWorkflowContext, WorkflowContextView, WorkflowDef,
     WorkflowId,
@@ -846,6 +846,8 @@ pub(crate) struct Shared {
     pub limits: Arc<super::limits::Limits>,
     /// Whether step payloads go on spans (see `EngineBuilder::trace_payloads`).
     pub payloads: super::observe::Payloads,
+    /// Where the branches of a fan-out run. Unset: in the worker (and `Engine::serve` sets it to a subprocess).
+    pub remote_tasks: OnceLock<super::remote::RemoteMode>,
     /// Identifies the store `persistence` wraps (see `register_on_store`).
     store_address: usize,
 }
@@ -948,6 +950,8 @@ pub(crate) struct Leasing {
     pub ttl: Duration,
     /// How often the engine looks for messages (signals sent through other engines) and renews its leases.
     pub poll: Duration,
+    /// How long an instance claimed by `serve` has to be idle before the engine parks it (`None`: never).
+    pub park_after: Option<Duration>,
 }
 
 /// A message for an instance, left in the store by an engine that does not run it.
@@ -1076,6 +1080,7 @@ impl Shared {
             leasing: None,
             limits: Arc::default(),
             payloads: super::observe::Payloads::default(),
+            remote_tasks: OnceLock::new(),
         }
     }
 
@@ -1245,6 +1250,80 @@ impl Shared {
         let ids = instances.keys().cloned().collect();
         instances.clear();
         ids
+    }
+
+    /// Parks the instances this engine claimed that have been idle for `after` (see `EngineBuilder::park_idle_after`).
+    ///
+    /// An instance is idle when no step is working, nothing arrived for it in that time, and it waits for a timer
+    /// that is not due within `after` or for a signal. Its task is stopped, its journal is already in the store, and
+    /// its lease is exchanged for one that nobody holds until the timer is due (or a message arrives). Any worker can
+    /// then claim it and resume it from its journal.
+    pub(crate) async fn park_idle(&self, after: Duration) {
+        let Some(leasing) = &self.leasing else {
+            return;
+        };
+        if !self.persistence.supports_parking() {
+            return;
+        }
+        let candidates: Vec<Arc<InstanceCore>> = lock(&self.instances)
+            .values()
+            .filter(|core| core.parking.parkable.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        for core in candidates {
+            self.park_instance(&core, after, &leasing.owner).await;
+        }
+    }
+
+    async fn park_instance(&self, core: &Arc<InstanceCore>, after: Duration, owner: &str) {
+        let parking = &core.parking;
+        if core.ephemeral
+            || core.has_ended()
+            || core.cancel_requested()
+            || core.lost.load(Ordering::SeqCst)
+            || core.remote.get().is_some()
+            || core.is_parked()
+            || parking.busy_steps.load(Ordering::SeqCst) > 0
+            || lock(&parking.last_active).elapsed() < after
+            || !lock(&core.pending_signals).is_empty()
+        {
+            return;
+        }
+        let seen = parking.epoch.load(Ordering::SeqCst);
+        let wake_at = {
+            let journal = lock(&core.journal);
+            if journal.status != JournalStatus::Running || journal.parent.is_some() {
+                return;
+            }
+            journal.deadlines.values().min().copied()
+        };
+        if let Some(wake) = wake_at
+            && wake.signed_duration_since(self.clock.now())
+                < chrono::Duration::from_std(after).unwrap_or(chrono::Duration::MAX)
+        {
+            // The timer fires soon: not worth leaving for.
+            return;
+        }
+        if core.persist().await.is_err() {
+            return;
+        }
+        // From here, messages for the instance go to the store. One that arrived since `seen` was counted: do not park.
+        parking.parked.store(true, Ordering::SeqCst);
+        if parking.epoch.load(Ordering::SeqCst) != seen
+            || parking.busy_steps.load(Ordering::SeqCst) > 0
+        {
+            parking.parked.store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Some(abort) = core.abort.get() {
+            abort.abort();
+        }
+        self.forget(&core.id);
+        if let Err(error) = self.persistence.park(&core.id, owner, wake_at).await {
+            tracing::warn!(instance.id = %core.id, %error, "an instance could not be parked; letting it go instead");
+            self.yield_lease(&core.id).await;
+        }
+        super::observe::instance_parked(&core.workflow);
     }
 
     /// Gives up this engine's lease on `id`, so that another engine can take the instance over without waiting for the
@@ -1992,6 +2071,17 @@ pub(crate) fn map_payloads(
             timestamp,
             duration_ms,
         },
+        Stored::TaskStarted {
+            instance_id,
+            task_name,
+            input,
+            timestamp,
+        } => Stored::TaskStarted {
+            instance_id,
+            task_name,
+            input: input.map(&f).transpose()?,
+            timestamp,
+        },
         Stored::WorkflowCompleted {
             instance_id,
             final_data,
@@ -2025,7 +2115,6 @@ pub(crate) fn map_payloads(
         },
         other @ (Stored::TaskEntered { .. }
         | Stored::TaskCreated { .. }
-        | Stored::TaskStarted { .. }
         | Stored::TaskRetried { .. }
         | Stored::WorkflowCorrelationStarted { .. }
         | Stored::WorkflowCorrelationCompleted { .. }
@@ -2107,6 +2196,52 @@ pub(crate) struct Dispatch {
     pub query: Box<dyn Fn(&str) -> Result<Value, Error> + Send + Sync>,
 }
 
+/// What an engine tracks to decide whether to park an instance (see `EngineBuilder::park_idle_after`).
+#[derive(Debug)]
+pub(crate) struct Parking {
+    /// Set on an instance that `serve` claimed: only those are parked.
+    pub parkable: std::sync::atomic::AtomicBool,
+    /// Set once the engine has decided to park the instance: from then on, messages for it go to the store.
+    pub parked: std::sync::atomic::AtomicBool,
+    /// Counts what happens to the instance (steps starting and ending, messages): a change tells a parker that decided
+    /// on an older state that it must not park.
+    pub epoch: std::sync::atomic::AtomicU64,
+    /// Steps that are working right now, not those that wait for a timer or an event.
+    pub busy_steps: AtomicUsize,
+    /// When something last happened.
+    pub last_active: Mutex<std::time::Instant>,
+}
+
+impl Parking {
+    fn new() -> Self {
+        Self {
+            parkable: std::sync::atomic::AtomicBool::new(false),
+            parked: std::sync::atomic::AtomicBool::new(false),
+            epoch: std::sync::atomic::AtomicU64::new(0),
+            busy_steps: AtomicUsize::new(0),
+            last_active: Mutex::new(std::time::Instant::now()),
+        }
+    }
+}
+
+/// Holds one working step in the count of its instance's busy steps.
+struct BusyStep(Arc<InstanceCore>);
+
+impl BusyStep {
+    fn start(core: &Arc<InstanceCore>) -> Self {
+        core.touch();
+        core.parking.busy_steps.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(core))
+    }
+}
+
+impl Drop for BusyStep {
+    fn drop(&mut self) {
+        self.0.parking.busy_steps.fetch_sub(1, Ordering::SeqCst);
+        self.0.touch();
+    }
+}
+
 pub(crate) struct InstanceCore {
     pub id: String,
     pub workflow: WorkflowId,
@@ -2151,6 +2286,8 @@ pub(crate) struct InstanceCore {
     pub leased: std::sync::atomic::AtomicBool,
     /// The span of the steps this incarnation replayed from the journal so far, and how many (see `replayed`).
     replay_span: Mutex<Option<super::observe::Replay>>,
+    /// What decides whether the engine parks the instance.
+    pub parking: Parking,
 }
 
 /// A step, ready to run.
@@ -2242,7 +2379,19 @@ impl InstanceCore {
             remote: OnceLock::new(),
             leased: std::sync::atomic::AtomicBool::new(false),
             replay_span: Mutex::new(None),
+            parking: Parking::new(),
         })
+    }
+
+    /// Records that something happened to the instance.
+    pub(crate) fn touch(&self) {
+        self.parking.epoch.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.parking.last_active) = std::time::Instant::now();
+    }
+
+    /// Whether the engine decided to park the instance, so that messages for it belong in the store.
+    pub(crate) fn is_parked(&self) -> bool {
+        self.parking.parked.load(Ordering::SeqCst)
     }
 
     pub(crate) fn shared(&self) -> Result<Arc<Shared>, Error> {
@@ -2686,7 +2835,9 @@ impl InstanceCore {
     }
 
     async fn deliver_signal_inner(&self, name: &str, argument: Value) -> Result<(), Error> {
-        if self.remote.get().is_some() {
+        // Counted first, so that an engine deciding to park this instance sees that something arrived.
+        self.touch();
+        if self.remote.get().is_some() || self.is_parked() {
             tracing::Span::current().record("message.remote", true);
             // Another engine runs the instance: leave the signal in the store for it.
             if self.has_ended() {
@@ -2749,8 +2900,15 @@ impl InstanceCore {
         argument: Value,
         id: Option<String>,
     ) -> Result<Value, Error> {
+        self.touch();
         if self.status() != JournalStatus::Running || self.has_ended() {
             return Err(self.not_running());
+        }
+        if self.is_parked() {
+            return Err(Error::invalid(format!(
+                "workflow instance `{}` is being parked; try again",
+                self.id
+            )));
         }
         if let Some(id) = &id
             && let Some(result) = lock(&self.journal).signals.iter().find_map(|signal| {
@@ -2826,8 +2984,15 @@ impl InstanceCore {
     }
 
     async fn deliver_event_inner(&self, name: &str, payload: Value) -> Result<(), Error> {
+        self.touch();
         if self.status() != JournalStatus::Running || self.has_ended() {
             return Err(self.not_running());
+        }
+        if self.is_parked() {
+            return Err(Error::invalid(format!(
+                "workflow instance `{}` is being parked; try again",
+                self.id
+            )));
         }
         lock(&self.journal)
             .inbox
@@ -2905,6 +3070,7 @@ impl InstanceCore {
     }
 
     pub(crate) fn request_cancel(&self) {
+        self.touch();
         self.cancel.send_replace(true);
     }
 
@@ -3063,6 +3229,7 @@ impl InstanceCore {
             self.emit(Event::TaskStarted {
                 instance_id: self.id.clone(),
                 task_name,
+                input: spec.input.clone(),
                 replayed: false,
                 timestamp: self.clock.now(),
             })
@@ -3077,6 +3244,13 @@ impl InstanceCore {
                 Some(ActiveTask::start(Arc::clone(&shared.active_tasks)))
             }
             _ => None,
+        };
+        // Working steps keep the instance from being parked; a timer or an event being waited for does not.
+        let _busy = match spec.exec {
+            StepExec::Sleep(_) | StepExec::Event => None,
+            StepExec::Task { .. } | StepExec::Child(_) | StepExec::Start(_) | StepExec::Emit => {
+                Some(BusyStep::start(self))
+            }
         };
         let started = std::time::Instant::now();
         let live = self.run_live(spec, key);
@@ -3212,6 +3386,7 @@ impl InstanceCore {
             self.emit(Event::TaskStarted {
                 instance_id: self.id.clone(),
                 task_name: task_name.clone(),
+                input: spec.input.clone(),
                 replayed: true,
                 timestamp: now,
             })
@@ -3409,7 +3584,7 @@ impl InstanceCore {
         name: &str,
         options: &TaskOptions,
     ) -> Result<Outcome, Error> {
-        let (task, cache, limits) = {
+        let (task, cache, limits, outside, store) = {
             let shared = self.shared()?;
             let task = shared
                 .registry
@@ -3417,7 +3592,21 @@ impl InstanceCore {
                 .get(name)
                 .ok_or_else(|| Error::invalid(format!("no task named `{name}` is registered")))?
                 .clone();
-            (task, Arc::clone(&shared.cache), Arc::clone(&shared.limits))
+            // A task whose heartbeats the worker waits for has to run where it can hear them.
+            let outside = match (options.placement, shared.remote_tasks.get()) {
+                (_, None | Some(super::remote::RemoteMode::InProcess))
+                | (Placement::Call | Placement::Local, _) => None,
+                (Placement::FanOut | Placement::Remote, Some(mode)) => {
+                    options.heartbeat_timeout.is_none().then(|| mode.clone())
+                }
+            };
+            (
+                task,
+                Arc::clone(&shared.cache),
+                Arc::clone(&shared.limits),
+                outside,
+                Arc::clone(&shared.persistence),
+            )
         };
         let cache_key = compute_cache_key(name, &spec.input);
         let cached = options.cache.unwrap_or(task.cached);
@@ -3443,7 +3632,49 @@ impl InstanceCore {
                 let context = TaskContext::new(&self.id, name, attempt, idempotency_key.clone())
                     .with_cancel(self.cancel.subscribe())
                     .with_heartbeat(Arc::clone(&heartbeat));
-                let call = task.invoke(context, spec.input.clone(), permit);
+                let call = match &outside {
+                    Some(super::remote::RemoteMode::Subprocess { program }) => {
+                        let request = super::remote::Request {
+                            task: name.to_string(),
+                            instance_id: self.id.clone(),
+                            attempt,
+                            idempotency_key: idempotency_key.clone(),
+                            input: spec.input.clone(),
+                        };
+                        let program = program.clone();
+                        let call: BoxFuture<'static, Result<Value, super::error::TaskError>> =
+                            Box::pin(async move {
+                                // Held for as long as the child runs, like the permit of a call in the worker.
+                                let _permit = permit;
+                                super::remote::run_in_subprocess(program, request).await
+                            });
+                        call
+                    }
+                    Some(super::remote::RemoteMode::Kubernetes) => {
+                        let record = crate::persistence::TaskAttempt {
+                            id: super::remote::attempt_id(&self.id, spec.seq, attempt),
+                            task: name.to_string(),
+                            workflow: format!("{}/{}", self.workflow.namespace, self.workflow.name),
+                            version: self.workflow.version.clone(),
+                            instance_id: self.id.clone(),
+                            attempt,
+                            idempotency_key: idempotency_key.clone(),
+                            input: spec.input.clone(),
+                            reply: None,
+                            created_at: self.clock.now(),
+                        };
+                        let store = Arc::clone(&store);
+                        let call: BoxFuture<'static, Result<Value, super::error::TaskError>> =
+                            Box::pin(async move {
+                                let _permit = permit;
+                                super::remote::run_in_kubernetes(store, record).await
+                            });
+                        call
+                    }
+                    Some(super::remote::RemoteMode::InProcess) | None => {
+                        task.invoke(context, spec.input.clone(), permit)
+                    }
+                };
                 match options.heartbeat_timeout {
                     Some(limit) => {
                         tokio::select! {
@@ -3897,11 +4128,13 @@ impl TaskEvents {
                 Event::TaskStarted {
                     instance_id,
                     task_name,
+                    input,
                     timestamp,
                     ..
                 } => Event::TaskStarted {
                     instance_id,
                     task_name,
+                    input,
                     replayed: before,
                     timestamp,
                 },

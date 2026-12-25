@@ -2,6 +2,7 @@ use crate::api::{
     Deletion, Engine, Error, Event, InstanceDetails, InstanceInfo, ListFilter, RunMetadata,
     RunOrder, Status, Submitted, WorkerInfo, WorkflowCatalogEntry, WorkflowId,
 };
+use crate::persistence::TaskAttempt;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -102,10 +103,12 @@ impl From<Event> for RunEvent {
             | Event::WorkflowCancelled { timestamp, .. } => timestamp,
             Event::TaskStarted {
                 task_name,
+                input,
                 timestamp,
                 ..
             } => {
                 record.task = Some(task_name);
+                record.data = Some(input);
                 timestamp
             }
             Event::TaskCompleted {
@@ -319,6 +322,33 @@ pub struct RunTally {
     pub count: u64,
 }
 
+/// What the runs of one workflow version need from workers. A pool of workers is sized from it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunDemand {
+    /// Runs a worker can claim now: not claimed yet, yielded by a worker that stopped, or whose worker's lease ran out.
+    pub ready: u64,
+    /// Runs a worker holds.
+    pub held: u64,
+    /// Runs that no worker holds because they wait for a timer or a signal (see
+    /// [`EngineBuilder::park_idle_after`](crate::EngineBuilder::park_idle_after)). A message wakes one at once.
+    pub parked: u64,
+    /// When the first parked run with a timer is due. Runs parked for a signal have no time.
+    pub next_wake: Option<DateTime<Utc>>,
+}
+
+/// The demand of `workflow` as the counts of its runs by status show it: a pending run is ready, a running one is held.
+fn demand_from_counts(tallies: &[RunTally], workflow: &WorkflowId) -> RunDemand {
+    let mut demand = RunDemand::default();
+    for tally in tallies.iter().filter(|tally| tally.workflow == *workflow) {
+        match tally.status.as_str() {
+            "pending" => demand.ready = demand.ready.saturating_add(tally.count),
+            "running" => demand.held = demand.held.saturating_add(tally.count),
+            _ => {}
+        }
+    }
+    demand
+}
+
 /// How many runs a page of the HTTP and MCP lists has when none is asked for, and at most.
 pub(super) const RUN_PAGE: usize = 50;
 pub(super) const RUN_PAGE_MAX: usize = 500;
@@ -362,6 +392,33 @@ pub trait Control: Send + Sync + 'static {
 
     /// The live workers.
     async fn workers(&self) -> Result<Vec<WorkerInfo>, Error>;
+
+    /// The task attempts that run outside the workers (see `RemoteMode::Kubernetes`), oldest first. The default is
+    /// none: a control plane over a store that keeps none has nothing to run.
+    async fn task_attempts(&self) -> Result<Vec<TaskAttempt>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// Answers the attempt `id` with a failure, because whatever ran it is gone (its Pod failed, or no template can run
+    /// it). A `retryable` failure is retried by the step's retry policy. Returns whether this was the first answer.
+    async fn fail_task_attempt(
+        &self,
+        id: &str,
+        message: &str,
+        retryable: bool,
+    ) -> Result<bool, Error> {
+        let _ = (id, message, retryable);
+        Ok(false)
+    }
+
+    /// What the runs of `workflow` need from workers now. The default reads the counts by status, with no parked runs
+    /// (a pending run is ready, a running one is held); a store that can say more does.
+    async fn demand(&self, workflow: &WorkflowId) -> Result<RunDemand, Error> {
+        let tallies = self
+            .count(&ListFilter::new().workflow(workflow.key()))
+            .await?;
+        Ok(demand_from_counts(&tallies, workflow))
+    }
 }
 
 /// Checks `value` against `schema`, with the problems in the error.
@@ -532,7 +589,36 @@ impl Control for Engine {
         self.workflow_catalog().await
     }
 
+    async fn demand(&self, workflow: &WorkflowId) -> Result<RunDemand, Error> {
+        match self.claim_summary(workflow).await? {
+            Some(summary) => Ok(RunDemand {
+                ready: summary.ready,
+                held: summary.held,
+                parked: summary.parked,
+                next_wake: summary.next_wake,
+            }),
+            None => {
+                let tallies =
+                    Control::count(self, &ListFilter::new().workflow(workflow.key())).await?;
+                Ok(demand_from_counts(&tallies, workflow))
+            }
+        }
+    }
+
     async fn workers(&self) -> Result<Vec<WorkerInfo>, Error> {
         Engine::workers(self).await
+    }
+
+    async fn task_attempts(&self) -> Result<Vec<TaskAttempt>, Error> {
+        Engine::task_attempts(self).await
+    }
+
+    async fn fail_task_attempt(
+        &self,
+        id: &str,
+        message: &str,
+        retryable: bool,
+    ) -> Result<bool, Error> {
+        Engine::fail_task_attempt(self, id, message, retryable).await
     }
 }
