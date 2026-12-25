@@ -14,6 +14,12 @@ diff -r "$here/models" "$fresh/models" >/dev/null || {
   exit 1
 }
 
+# Hand-written files are formatted; `models/` is generated and checked against the CRDs above.
+kcl fmt --dry-run schema examples invalid >/dev/null 2>&1 || {
+  echo "chart/kcl is not formatted: run 'kcl fmt schema examples invalid' in chart/kcl" >&2
+  exit 1
+}
+
 for example in examples/*.k; do
   kcl run "$example" >/dev/null || { echo "$example does not render" >&2; exit 1; }
 done
@@ -35,8 +41,12 @@ done
 
 if command -v helm >/dev/null; then
   values="$(mktemp)"
-  kcl run examples/values-k3s.k >"$values"
-  helm template jackdaw "$here/.." -f "$values" --namespace jackdaw >/dev/null
+  for example in values-k3s values-istio; do
+    kcl run "examples/$example.k" >"$values"
+    helm template jackdaw "$here/.." -f "$values" --namespace jackdaw >/dev/null
+  done
+  # The route renders, and its host is allowed for /mcp.
+  helm template jackdaw "$here/.." -f "$values" --namespace jackdaw | grep -q 'kind: HTTPRoute'
   rm -f "$values"
 fi
 echo "kcl: models, examples and rules are in order"

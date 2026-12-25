@@ -37,6 +37,21 @@ Everything lives in the `jackdaw` namespace (`--namespace jackdaw`, and `-n jack
 `kubectl` for brevity). Then `kubectl -n jackdaw port-forward service/jackdaw 8080:8080` and open <http://127.0.0.1:8080/>. `helm -n jackdaw test jackdaw` checks that
 the server answers.
 
+## Reaching the server through a gateway
+
+With a Gateway API gateway (Istio's, for example), the chart attaches an `HTTPRoute` to it:
+
+```sh
+helm upgrade --install jackdaw ./chart ... \
+  --set route.enabled=true --set route.hostname=jackdaw.example.com \
+  --set route.gateway.name=main --set route.gateway.namespace=istio-ingress --set route.gateway.sectionName=https
+```
+
+The gateway, its listener and the DNS record for the host name are the cluster's. The route allows every method and
+path, and the server has no authentication of its own: put access control in front of it. With `tls.enabled` the chart
+also creates an Istio `DestinationRule`, so that the gateway talks TLS to the server (`route.istio.backendTls=false`
+turns that off). The host name is added to the names `/mcp` accepts.
+
 ## `kubectl get workflowruns`
 
 The `WorkflowRun` API is an aggregated API: the cluster's API server forwards `runs.jackdaw.dev` to the server, and
@@ -220,8 +235,7 @@ before anything is applied (not part of the packaged chart). Install KCL with `m
 | Package | What it types |
 |---|---|
 | `models` | The `WorkflowTemplate` and `WorkTask` CRDs, **generated from `chart/crds`** (`mise run kcl:models` after `mise run crd`). A field the operator does not know, or one of the wrong type, is an error. |
-| `workflows` | `WorkflowTemplate`: the generated schema, with the rules the CRD cannot state. The name and namespace are DNS labels, `spec.workflow` is `namespace/name`, the image names a tag or a digest, and `minReplicas` is not above `maxReplicas`. `metadata` is the real `k8s` `ObjectMeta`. |
-| `values` | The chart's `values.yaml`: enums for pull policy, Service type and log level, port ranges, quantities, the Kubernetes types for resources, tolerations, affinity, environment and security contexts, and the rules between keys (exactly one database source; `apiService` and `certManager` need `tls`; a node port needs a NodePort Service). |
+| `schema` | `WorkflowTemplate` and `Values`, hand-written in `schema/`. `WorkflowTemplate` is the generated schema, with the rules the CRD cannot state. The name and namespace are DNS labels, `spec.workflow` is `namespace/name`, the image names a tag or a digest, and `minReplicas` is not above `maxReplicas`. `metadata` is the real `k8s` `ObjectMeta`. `Values` is the chart's `values.yaml`: enums for pull policy, Service type and log level, port ranges, quantities, the Kubernetes types for resources, tolerations, affinity, environment and security contexts, and the rules between keys (exactly one database source; `apiService` and `certManager` need `tls`; a node port needs a NodePort Service). |
 
 Everything runs through mise, which puts KCL on the path:
 

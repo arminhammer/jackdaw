@@ -333,7 +333,7 @@ description = "Regenerate the KCL models of the CRDs (chart/kcl/models); run `mi
 run = "chart/kcl/scripts/models.sh"
 
 [tasks."kcl:test"]
-description = "Test chart/kcl: the models match the CRDs, the examples render, each file in invalid/ is refused for its reason, Helm accepts the values"
+description = "Test chart/kcl: the files are formatted, the models match the CRDs, the examples render, each file in invalid/ is refused for its reason, Helm accepts the values"
 run = "chart/kcl/scripts/check.sh"
 
 [tasks."kcl:render"]
@@ -354,6 +354,26 @@ values="$(mktemp)"
 trap 'rm -f "$values"' EXIT
 mise run kcl:render "${usage_example}" > "$values"
 helm upgrade --install jackdaw chart --namespace jackdaw --create-namespace -f "$values"
+"""
+
+[tasks.install-charts]
+description = "Render the typed values of chart/kcl and helm upgrade --install the chart into the cluster that $KUBECONFIG names"
+usage = 'arg "[example]" default="values-k3s" help="a values file of chart/kcl/examples, without .k"'
+run = """
+if [ -z "${KUBECONFIG:-}" ]; then
+  echo "KUBECONFIG is not set: it names the cluster to install into (fish: set -x KUBECONFIG /path/to/kubeconfig)" >&2
+  exit 1
+fi
+if [ ! -r "${KUBECONFIG%%:*}" ]; then
+  echo "KUBECONFIG does not name a readable file: $KUBECONFIG" >&2
+  exit 1
+fi
+echo "Installing into context '$(kubectl config current-context)' ($KUBECONFIG)"
+values="$(mktemp)"
+trap 'rm -f "$values"' EXIT
+mise run kcl:render "${usage_example}" > "$values"
+helm upgrade --install jackdaw chart --namespace jackdaw --create-namespace -f "$values" --wait --timeout 5m
+kubectl --namespace jackdaw rollout status deployment/jackdaw --timeout 5m
 """
 
 [tasks.build-pipeline-worker]

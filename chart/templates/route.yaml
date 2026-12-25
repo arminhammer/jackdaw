@@ -1,0 +1,48 @@
+{{- if .Values.route.enabled }}
+{{- if not .Values.route.hostname }}
+{{- fail "route.hostname is required when route.enabled is true" }}
+{{- end }}
+{{- if not .Values.route.gateway.name }}
+{{- fail "route.gateway.name is required when route.enabled is true" }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "jackdaw.fullname" . }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+spec:
+  hostnames:
+    - {{ .Values.route.hostname | quote }}
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.route.gateway.name }}
+      {{- with .Values.route.gateway.namespace }}
+      namespace: {{ . }}
+      {{- end }}
+      {{- with .Values.route.gateway.sectionName }}
+      sectionName: {{ . }}
+      {{- end }}
+  rules:
+    - backendRefs:
+        - name: {{ include "jackdaw.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- if and .Values.tls.enabled .Values.route.istio.backendTls }}
+---
+# The server speaks HTTPS and the gateway terminates TLS: the gateway has to speak TLS to the server too. The certificate
+# is the chart's own, which the gateway does not trust, so it is not verified.
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ include "jackdaw.fullname" . }}
+  labels:
+    {{- include "jackdaw.labels" . | nindent 4 }}
+spec:
+  host: {{ include "jackdaw.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: SIMPLE
+      insecureSkipVerify: true
+{{- end }}
+{{- end }}

@@ -13,6 +13,8 @@ The next release is 0.5.0 (the workspace version is already 0.5.0; 0.4.0 is publ
 
 ### Added
 
+- The chart can attach an `HTTPRoute` (Gateway API) to the server, `route.*`, with an Istio `DestinationRule` for TLS to the
+  server. The route's host name is allowed for `/mcp`. `chart/kcl` types it and has an example, `values-istio`.
 - The run page draws the shape of a run (forks and joins, read from when its steps ran) with graphfu's WebAssembly layout,
   when the UI was built with it (`GRAPHFU_DIR=… mise run graphfu`). Without it the page shows its timeline only.
 - The shape is live and interactive: nodes are green when done, red when failed, blue while running and yellow when left

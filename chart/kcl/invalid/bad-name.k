@@ -1,9 +1,9 @@
 # expect: DNS label
 import manifests
-import workflows
+import schema
 
 manifests.yaml_stream([
-    workflows.WorkflowTemplate {
+    schema.WorkflowTemplate {
         metadata = {name = "Order_1", namespace = "jackdaw"}
         spec = {
             workflow = "shop/order"

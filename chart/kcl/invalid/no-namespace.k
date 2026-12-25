@@ -1,9 +1,9 @@
 # expect: metadata.namespace
 import manifests
-import workflows
+import schema
 
 manifests.yaml_stream([
-    workflows.WorkflowTemplate {
+    schema.WorkflowTemplate {
         metadata = {name = "order"}
         spec = {
             workflow = "shop/order"

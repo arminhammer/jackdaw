@@ -1,4 +1,5 @@
 """Types the Kubernetes and Helm values share, with the rules that the CRD schemas cannot state."""
+
 import regex
 
 # A DNS-1123 label: names of namespaces, templates, releases.

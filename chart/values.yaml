@@ -48,6 +48,23 @@ tls:
   certManager:
     enabled: false
 
+# Reach the server through a Gateway API gateway (an `HTTPRoute`), for example Istio's. The gateway and its listener
+# come from the cluster: the chart only attaches a route to them. The route allows every method and path, and the
+# server has no authentication of its own, so put access control in front of it.
+route:
+  enabled: false
+  # The host name the route answers to. It is also allowed for /mcp.
+  hostname: ""
+  gateway:
+    name: ""
+    namespace: ""
+    # The listener to attach to, such as `https`. Empty attaches to all that accept the route.
+    sectionName: ""
+  istio:
+    # With `tls.enabled`, create an Istio `DestinationRule` so that the gateway talks TLS to the server (the chart's
+    # certificate is not verified). Turn it off when something else does that, or when Istio is not installed.
+    backendTls: true
+
 # Register the `WorkflowRun` API (runs.jackdaw.dev) with the cluster's API server, so that `kubectl get workflowruns`
 # works. Needs `tls.enabled`. Cluster users are authenticated and authorized by the API server first (RBAC), but the
 # server does not check that a request came through it yet: whoever reaches the Service directly is not checked.

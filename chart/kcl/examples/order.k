@@ -1,8 +1,8 @@
 import manifests
-import workflows
+import schema
 
 manifests.yaml_stream([
-    workflows.WorkflowTemplate {
+    schema.WorkflowTemplate {
         metadata = {name = "order", namespace = "jackdaw"}
         spec = {
             workflow = "shop/order"

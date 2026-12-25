@@ -1,9 +1,9 @@
 # expect: set exactly one
 import manifests
-import values
+import schema
 
 manifests.yaml_stream([
-    values.Values {
+    schema.Values {
         image = {repository = "localhost/jackdaw-operator", tag = "latest", pullPolicy = "Never"}
         postgresql = {enabled = True}
         database = {url = "postgres://u:p@h/d"}

@@ -61,7 +61,7 @@ spec:
             - name: JACKDAW_WORKER_DATABASE_SECRET_KEY
               value: {{ include "jackdaw.databaseSecretKey" . | quote }}
             - name: JACKDAW_MCP_ALLOWED_HOSTS
-              value: {{ concat $hosts .Values.mcp.extraAllowedHosts | join "," | quote }}
+              value: {{ concat $hosts (ternary (list .Values.route.hostname) (list) (and .Values.route.enabled (ne .Values.route.hostname ""))) .Values.mcp.extraAllowedHosts | join "," | quote }}
             {{- if .Values.tls.enabled }}
             - name: JACKDAW_TLS_CERT
               value: /etc/jackdaw/tls/tls.crt

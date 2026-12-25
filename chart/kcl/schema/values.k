@@ -5,14 +5,14 @@ Kubernetes types of resources, tolerations and security contexts, and the rules 
 source, TLS for the API service, a node port only for a NodePort Service). Keys are optional and have no defaults
 here: what you leave out takes the chart's own default. Render with `kcl run`, and pass the result to `helm -f`.
 """
+
 import regex
 import k8s.api.core.v1 as corev1
-import types
 
 schema Image:
     repository?: str
     tag?: str
-    pullPolicy?: types.PullPolicy
+    pullPolicy?: PullPolicy
 
     check:
         regex.match(repository, r"^[^\s:@/]+(:[0-9]+)?(/[^\s:@/]+)*$") if repository, "image.repository must not hold a tag: ${repository}"
@@ -25,16 +25,16 @@ schema Database:
     secretKey?: str
 
     check:
-        regex.match(url, r"^postgres(ql)?://")  if url, "database.url must start with postgres:// or postgresql://"
+        regex.match(url, r"^postgres(ql)?://") if url, "database.url must start with postgres:// or postgresql://"
 
 schema Persistence:
     enabled?: bool
-    size?: types.Quantity
+    size?: Quantity
     storageClass?: str
     existingClaim?: str
 
     check:
-        types.is_quantity(size) if size, "size must be a quantity such as 1Gi: ${size}"
+        is_quantity(size) if size, "size must be a quantity such as 1Gi: ${size}"
 
 schema Postgresql:
     enabled?: bool
@@ -47,8 +47,8 @@ schema Postgresql:
         regex.match(password, r"^[A-Za-z0-9]+$") if password, "postgresql.password may hold letters and digits only: it is part of the URL"
 
 schema Service:
-    type?: types.ServiceType
-    port?: types.Port
+    type?: ServiceType
+    port?: Port
 
     check:
         1 <= port <= 65535 if port, "service.port must be 1-65535"
@@ -73,7 +73,7 @@ schema Mcp:
 schema RegistryImage:
     repository?: str
     tag?: str
-    pullPolicy?: types.PullPolicy
+    pullPolicy?: PullPolicy
 
 schema RegistryBase:
     image?: str
@@ -86,8 +86,8 @@ schema RegistryCache:
     persistence?: Persistence
 
 schema RegistryService:
-    type?: types.ServiceType
-    port?: types.Port
+    type?: ServiceType
+    port?: Port
     nodePort?: int
 
     check:
@@ -110,6 +110,31 @@ schema Registry:
     podSecurityContext?: corev1.PodSecurityContext
     securityContext?: corev1.SecurityContext
 
+schema RouteGateway:
+    """The Gateway API gateway a route attaches to."""
+    name?: str
+    namespace?: str
+    sectionName?: str
+
+    check:
+        is_dns_label(name) if name, "route.gateway.name must be a DNS label: ${name}"
+        is_dns_label(namespace) if namespace, "route.gateway.namespace must be a DNS label: ${namespace}"
+
+schema RouteIstio:
+    backendTls?: bool
+
+schema Route:
+    """An `HTTPRoute` to the server, and with Istio the `DestinationRule` for TLS to it."""
+    enabled?: bool
+    hostname?: str
+    gateway?: RouteGateway
+    istio?: RouteIstio
+
+    check:
+        regex.match(hostname, r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$") if hostname, "route.hostname must be a lower-case host name: ${hostname}"
+        hostname if enabled, "route.hostname is required when the route is enabled"
+        gateway?.name if enabled, "route.gateway.name is required when the route is enabled"
+
 schema ServiceAccount:
     create?: bool
     name?: str
@@ -126,6 +151,7 @@ schema Values:
     tls?: Tls
     apiService?: ApiService
     mcp?: Mcp
+    route?: Route
     registry?: Registry
     logLevel?: "trace" | "debug" | "info" | "warn" | "error"
     env?: [corev1.EnvVar]
@@ -143,8 +169,8 @@ schema Values:
         replicaCount >= 1 if replicaCount, "replicaCount must be at least 1"
         # A run needs a database, and only one place to get it from.
         len([source for source in [
-            database?.url,
-            database?.existingSecret,
+            database?.url
+            database?.existingSecret
             "postgresql" if postgresql?.enabled else None
         ] if source]) == 1, "set exactly one of database.url, database.existingSecret and postgresql.enabled"
         tls?.enabled if apiService?.enabled, "apiService.enabled needs tls.enabled: the API server only talks to it over TLS"
