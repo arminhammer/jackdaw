@@ -363,3 +363,43 @@ jobs:
         run: cargo publish --locked --allow-dirty -p jackdaw-wf-macros -p jackdaw-wf -p jackdaw-cli
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # Writes the formula to the tap with the release app's token; GITHUB_TOKEN cannot push to another repository.
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [check-changes, create-release]
+    if: needs.check-changes.outputs.should_release == 'true' && vars.HOMEBREW_TAP == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: homebrew-tap
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Checkout the tap
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-tap
+          token: ${{ steps.app.outputs.token }}
+          path: tap
+
+      - name: Write the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-changes.outputs.version }}
+        run: |
+          gh release download "v$VERSION" --pattern checksums.txt
+          mkdir -p tap/Formula
+          scripts/homebrew-formula.sh "$VERSION" checksums.txt > tap/Formula/jackdaw.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/jackdaw.rb
+          git diff --cached --quiet || { git commit -m "jackdaw $VERSION" && git push; }
