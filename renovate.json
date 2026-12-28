@@ -20,8 +20,8 @@
       "groupName": "minor updates"
     },
     {
-      "description": "The Rust toolchain is pinned by hand: rust-toolchain.toml, the workflows and the Dockerfiles must agree, and the minimum version moves on its own",
-      "matchDepNames": ["rust", "docker.io/library/rust", "dtolnay/rust-toolchain"],
+      "description": "The minimum supported Rust version moves by hand: rust-version and the CI job that checks it",
+      "matchDepNames": ["rust", "dtolnay/rust-toolchain"],
       "enabled": false
     }
   ]
