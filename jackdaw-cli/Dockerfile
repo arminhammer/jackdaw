@@ -12,8 +12,8 @@
 # =============================================================================
 # Builder Stage - Static compilation with Alpine + musl
 # =============================================================================
-# The toolchain matches rust-toolchain.toml.
-FROM docker.io/library/rust:1.99.0-alpine AS builder
+# Stable, as in rust-toolchain.toml.
+FROM docker.io/library/rust:alpine AS builder
 
 # Set platform args (provided by buildx)
 ARG TARGETPLATFORM

@@ -8,7 +8,7 @@
 | `jackdaw-wf-macros` | `jackdaw-macros/` | `#[task]`, `#[tasks]`, `#[workflow]`, `#[workflow_methods]`, `#[catalog]`. |
 | `jackdaw-cli` | `jackdaw-cli/` | The `jackdaw` binary, built only on the library's public API. |
 
-The development toolchain is pinned in `rust-toolchain.toml`; the oldest supported one is the workspace's
+Development tracks stable Rust (`rust-toolchain.toml`); the oldest supported one is the workspace's
 `rust-version` (1.95), checked in CI. Tools and tasks are managed with [mise](https://mise.jdx.dev) (`mise.toml`): run
 `mise trust && mise install` once for the tools, then `mise run init` for the submodules (the Open Workflow
 Specification and conformance tests) and the cross-compilation targets. `mise tasks` lists the tasks.

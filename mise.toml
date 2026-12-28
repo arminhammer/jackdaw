@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
 # Tools and tasks for development: `mise install`, then `mise tasks` to list and `mise run <task>` to run.
-# Rust itself comes from rustup, pinned in rust-toolchain.toml.
+# Rust itself comes from rustup, with the channel set in rust-toolchain.toml.
 
 [tools]
 node = "24"
