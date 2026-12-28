@@ -4,7 +4,7 @@ name: Patch release
 # pass, and release-on-merge.yml releases it. Any other unreleased commit stops this until a release is made by hand.
 on:
   schedule:
-    - cron: "0 12 * * 3" # Wednesdays, after the weekly Dependabot run
+    - cron: "0 12 * * 3" # Wednesdays, after the weekly Renovate run
   workflow_dispatch:
 
 permissions:

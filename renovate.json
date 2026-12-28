@@ -18,6 +18,11 @@
     {
       "matchUpdateTypes": ["minor"],
       "groupName": "minor updates"
+    },
+    {
+      "description": "The Rust toolchain is pinned by hand: rust-toolchain.toml, the workflows and the Dockerfiles must agree, and the minimum version moves on its own",
+      "matchDepNames": ["rust", "docker.io/library/rust", "dtolnay/rust-toolchain"],
+      "enabled": false
     }
   ]
 }
