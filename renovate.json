@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "schedule": ["* * * * 1"],
+  "timezone": "America/New_York",
+  "platformAutomerge": true,
+  "packageRules": [
+    {
+      "description": "One PR each for all patch and all minor updates; majors come on their own",
+      "matchUpdateTypes": ["patch"],
+      "groupName": "patch updates",
+      "automerge": true
+    },
+    {
+      "matchUpdateTypes": ["minor"],
+      "groupName": "minor updates"
+    }
+  ]
+}
