@@ -24,7 +24,7 @@ database:
 # anything you want to keep.
 postgresql:
   enabled: false
-  image: docker.io/library/postgres:17-alpine
+  image: docker.io/library/postgres:19-alpine
   # Generated on install and kept on upgrade unless set. Letters and digits only, since it is part of the URL.
   password: ""
   persistence:
