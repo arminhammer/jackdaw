@@ -89,7 +89,7 @@ registry:
     pullPolicy: IfNotPresent
   # The image that the binaries are layered on. The ELF architecture of a binary picks the matching platform of it.
   base:
-    image: docker.io/library/alpine:3.20
+    image: docker.io/library/alpine:3.25
     # A Secret with `username` and `password`, for a private base registry.
     existingSecret: ""
   # The folder of binaries. Without persistence it is empty again after a restart.
