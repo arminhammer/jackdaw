@@ -13,8 +13,8 @@ RUN npm ci
 COPY web ./
 RUN npm run build
 
-# The toolchain matches rust-toolchain.toml. Alpine, so the binary is linked against musl.
-FROM docker.io/library/rust:1.99.0-alpine AS builder
+# Stable, as in rust-toolchain.toml. Alpine, so the binary is linked against musl.
+FROM docker.io/library/rust:alpine AS builder
 # The C toolchain for ring and the bundled SQLite.
 RUN apk add --no-cache musl-dev
 WORKDIR /build

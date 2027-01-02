@@ -18,6 +18,11 @@
     {
       "matchUpdateTypes": ["minor"],
       "groupName": "minor updates"
+    },
+    {
+      "description": "The minimum supported Rust version moves by hand: rust-version and the CI job that checks it",
+      "matchDepNames": ["rust", "dtolnay/rust-toolchain"],
+      "enabled": false
     }
   ]
 }
