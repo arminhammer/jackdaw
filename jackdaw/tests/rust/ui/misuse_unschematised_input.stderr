@@ -23,5 +23,7 @@ help: the trait `JsonSchema` is not implemented for `Name`
 note: required by a bound in `jackdaw::api::WorkflowDef::In`
   --> src/api/workflow.rs
    |
+   | pub trait WorkflowDef: WorkflowMeta + Sized + Send + Sync + 'static {
+   |     /// The `#[run]` method's input.
    |     type In: Serialize + Payload;
    |                          ^^^^^^^ required by this bound in `WorkflowDef::In`
