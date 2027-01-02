@@ -259,7 +259,10 @@ async fn both_run(world: &mut LibWorld, workflow: String, first: String, second:
             clock.advance_next(None);
         }
     };
-    let (ra, rb) = tokio::select! { r = run => r, () = pump => unreachable!() };
+    let (ra, rb) = tokio::select! {
+        r = run => r,
+        () = pump => panic!("clock pump stopped before the run completed"),
+    };
     ra.expect("the first run");
     rb.expect("the second run");
 }
@@ -353,8 +356,8 @@ async fn run_named(
     let result = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::select! {
             r = run => r,
-            () = pump => unreachable!(),
-            () = send => unreachable!(),
+            () = pump => panic!("clock pump stopped before the run completed"),
+            () = send => panic!("event sender stopped before the run completed"),
         }
     })
     .await

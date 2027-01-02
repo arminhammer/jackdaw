@@ -27,15 +27,17 @@ impl std::fmt::Debug for State {
     }
 }
 
-/// The stub server's binary: cargo builds the examples next to the test binaries.
+/// Cargo puts examples under the profile directory. Test binaries live under either
+/// `deps/` or `build/<package>/<hash>/out/`, depending on the Cargo version.
 fn stub() -> String {
     let exe = std::env::current_exe().expect("the test binary");
     let path = exe
-        .parent()
+        .ancestors()
+        .find(|dir| dir.ends_with("build") || dir.ends_with("deps"))
         .and_then(std::path::Path::parent)
-        .expect("target/debug")
+        .expect("the Cargo profile directory")
         .join("examples")
-        .join("mcp_stub_server");
+        .join(format!("mcp_stub_server{}", std::env::consts::EXE_SUFFIX));
     assert!(
         path.exists(),
         "build the stub with `cargo build --example mcp_stub_server`: {path:?}"
