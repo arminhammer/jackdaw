@@ -43,7 +43,7 @@ jsonschema = { version = "0.66", default-features = false }
 serde_yaml_ng = "0.10"
 axum = "0.8"
 rcgen = "0.14.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 tempfile = "3"
 testcontainers = "0.28"
 
