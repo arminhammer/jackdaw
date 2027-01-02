@@ -23,8 +23,9 @@ help: the trait `JsonSchema` is not implemented for `Approval`
 note: required by a bound in `jackdaw::__private::SignalHandler::<W>::new`
   --> src/api/workflow.rs
    |
+   | impl<W> SignalHandler<W> {
+...
    |     pub fn new<A, F>(name: &'static str, handler: F) -> Self
-   |            --- required by a bound in this associated function
    |     where
    |         A: Payload,
    |            ^^^^^^^ required by this bound in `SignalHandler::<W>::new`
