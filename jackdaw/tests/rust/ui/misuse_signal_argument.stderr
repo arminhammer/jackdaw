@@ -16,6 +16,8 @@ help: the return type of this call is `{integer}` due to the type of the argumen
 note: method defined here
   --> src/api/engine.rs
    |
+   | impl<Out> ExecutionHandle<Out> {
+...
    |     pub async fn signal<W, A: Serialize>(
    |                  ^^^^^^
 help: try using a conversion method

@@ -19,5 +19,7 @@ help: `String` implements trait `Borrow<Borrowed>`
 note: required by a bound in `jackdaw::api::WorkflowContext::<W>::call`
   --> src/api/context.rs
    |
+   | impl<W: Send + 'static> WorkflowContext<W> {
+...
    |     pub fn call<T: TaskDef>(&self, task: T, input: impl Borrow<T::In>) -> Step<T::Out> {
    |                                                         ^^^^^^^^^^^^^ required by this bound in `WorkflowContext::<W>::call`
